@@ -282,6 +282,7 @@ CREATE TABLE IF NOT EXISTS toploc_audits (
   max_kl REAL,
   reason TEXT,
   commitment_json TEXT,
+  receipt_hash TEXT,
   created_at INTEGER NOT NULL
 );
 `;
@@ -318,6 +319,9 @@ export class Store {
     const leaseCols = new Set(this.all<{ name: string }>("PRAGMA table_info('ptu_leases')").map((r) => r.name));
     if (!leaseCols.has('pool')) this.db.exec("ALTER TABLE ptu_leases ADD COLUMN pool TEXT NOT NULL DEFAULT 'pool2'");
     if (!leaseCols.has('sla_class')) this.db.exec("ALTER TABLE ptu_leases ADD COLUMN sla_class TEXT NOT NULL DEFAULT 'baseload'");
+    // Full-blueprint: TOPLOC divergence slash receipt hash (on-chain slash binding).
+    const auditCols = new Set(this.all<{ name: string }>("PRAGMA table_info('toploc_audits')").map((r) => r.name));
+    if (!auditCols.has('receipt_hash')) this.db.exec('ALTER TABLE toploc_audits ADD COLUMN receipt_hash TEXT');
   }
 
   /** Run a function inside an immediate transaction. */

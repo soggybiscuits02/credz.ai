@@ -61,6 +61,9 @@ import { TunnelGateway, type ConnectedNode, type TaskStreamResult } from './gate
 import { compileRequest, finalizeCompletion, type CompiledPayload, type ParsedCompletion } from './compiler.js';
 import { PtuLeaseBroker } from './ptu.js';
 import { verifyNitroAttestation, decodeAttestation, verifyExecutionReceipt, type VerifiedAttestation, type SignedExecutionReceipt } from '@credz/attest';
+import { verifyStatementSync, notaryTypedDomain } from '@credz/notary';
+import { toplocSlashReceiptHash } from './chain.js';
+import { createToplocOracle } from './oracle.js';
 
 export interface RegisterSessionInput {
   provider: 'openai' | 'anthropic' | 'copilot' | 'cloud' | 'local' | 'ptu' | 'mock';
@@ -171,7 +174,21 @@ export class RouterCore {
     } as unknown as ResolvedRouterConfig;
     // Optional config carried outside Required<> (undefined-safe).
     (this.config as unknown as { cascadeTiers?: Record<string, CascadeTier> }).cascadeTiers = config.cascadeTiers ?? DEFAULT_CASCADE_TIERS;
-    (this.config as unknown as { toplocReference?: RouterConfig['toplocReference'] }).toplocReference = config.toplocReference;
+    // TOPLOC reference oracle: explicit provider wins; else build one from
+    // `toplocOracle` (a trusted OpenAI-compatible reference runtime).
+    const toplocReference =
+      config.toplocReference ??
+      (config.toplocOracle
+        ? createToplocOracle({
+            baseUrl: config.toplocOracle.baseUrl,
+            ...(config.toplocOracle.apiKey ? { apiKey: config.toplocOracle.apiKey } : {}),
+            ...(config.toplocOracle.defaultModel ? { defaultModel: config.toplocOracle.defaultModel } : {}),
+            ...(config.toplocOracle.profileModels ? { profileModels: config.toplocOracle.profileModels } : {}),
+            ...(config.toplocOracle.timeoutMs ? { timeoutMs: config.toplocOracle.timeoutMs } : {}),
+            logger: autoLogger,
+          })
+        : undefined);
+    (this.config as unknown as { toplocReference?: RouterConfig['toplocReference'] }).toplocReference = toplocReference;
     (this.config as unknown as { tee?: RouterConfig['tee'] }).tee = config.tee;
 
     this.quota = new QuotaManager(store, this.logger);
@@ -372,7 +389,7 @@ export class RouterCore {
       throw new Error('zkTLS proof required for session registration');
     }
     if (input.zkProof) {
-      this.verifyZkProofLoose(input.zkProof, provider);
+      this.verifyZkProof(input.zkProof, provider);
     }
 
     const burned = this.store.get<{ nullifier: string }>('SELECT nullifier FROM nullifiers WHERE nullifier = ? AND burned = 1', nullifier);
@@ -429,18 +446,46 @@ export class RouterCore {
     return { sessionId: id, nullifier, provider, engine: engineInfo.engine, status: 'ACTIVE', quotaRequests, quotaWindowSeconds, minJitterMs, models };
   }
 
-  /** Validate a zkTLS proof loosely: if a notary service is embedded, verify cryptographically. */
-  private verifyZkProofLoose(zkProof: unknown, provider: string): void {
-    const service = (this.notaryConfig.service ?? null) as { verifyStatement?: (s: unknown, p: unknown) => Promise<boolean> } | null;
+  /**
+   * zkTLS verification (full blueprint): a proof is `{ statement, proof }` where
+   * `proof` is a notary inclusion proof (RFC-6962 audit path + signed
+   * checkpoint). When a notary address is configured (inline or via the
+   * embedded service) the proof is verified SYNCHRONOUSLY and completely:
+   * statement schema, provider binding, leaf hash, Merkle inclusion, root
+   * binding and the EIP-712 checkpoint signature recovering to the pinned
+   * notary address. Any mismatch throws (session registration is refused).
+   */
+  private verifyZkProof(zkProof: unknown, provider: string): void {
     if (!zkProof || typeof zkProof !== 'object') throw new Error('zkProof must be an object');
-    const p = zkProof as { statement?: { provider?: string; claims?: Record<string, unknown> }; proof?: unknown };
+    const p = zkProof as {
+      statement?: { provider?: string; claims?: Record<string, unknown> } & Record<string, unknown>;
+      proof?: { checkpoint?: { signature?: string }; root?: string; leafHash?: string; auditPath?: unknown[]; leafIndex?: number } & Record<string, unknown>;
+    };
     if (!p.statement || p.statement.provider !== provider) throw new Error('zkProof statement provider mismatch');
     if (p.statement.claims && p.statement.claims.activeSubscription === false) throw new Error('zkProof says subscription is not active');
-    if (service?.verifyStatement && p.proof) {
-      // Synchronous wrapper: we do a lightweight structural check here (signature verified in async path by notary client)
-      const proof = p.proof as { checkpoint?: { signature?: string }; root?: string; leafHash?: string };
-      if (!proof.checkpoint?.signature || !proof.root || !proof.leafHash) throw new Error('zkProof missing inclusion proof');
+    if (!p.proof) throw new Error('zkProof missing inclusion proof');
+    const embedded = (this.notaryConfig.service ?? null) as { address?: Address; chainId?: number } | null;
+    const notaryAddress =
+      this.notaryConfig.address ??
+      this.notaryConfig.verifyingContract ??
+      embedded?.address;
+    if (!notaryAddress) {
+      // No notary pinned: cannot verify cryptographically. Structural check only
+      // (dev default) — production must configure `notary.address`.
+      if (!p.proof.checkpoint?.signature || !p.proof.root || !p.proof.leafHash) {
+        throw new Error('zkProof missing inclusion proof');
+      }
+      return;
     }
+    const chainId = this.notaryConfig.chainId ?? embedded?.chainId ?? this.chain.chainId;
+    const domain = notaryTypedDomain(chainId, notaryAddress);
+    const result = verifyStatementSync({
+      statement: p.statement as never,
+      proof: p.proof as never,
+      domain,
+      notaryAddress,
+    });
+    if (!result.ok) throw new Error(`zkTLS proof rejected: ${result.reason}`);
   }
 
   /** Remove/disable a session. */
@@ -840,12 +885,21 @@ export class RouterCore {
                 auditFailed = true;
                 this.recordToplocAudit({ taskId, nodeId: dNode.nodeId, profileId: null, sampled: true, passed: false, maxKl: null, reason: 'missing_commitment', commitment: null });
               } else if (toplocReference) {
-                const reference: ToplocObservation[] = await toplocReference({ profileId: commitment.profileId, prompt, output, indices });
+                const reference: ToplocObservation[] = await toplocReference({
+                  profileId: commitment.profileId,
+                  prompt,
+                  output,
+                  indices,
+                  model: tierCfg.draftModel,
+                  messages: compiled.compiled.messages as Array<Record<string, unknown>>,
+                  ...(schemaInfo.schema ? { jsonSchema: schemaInfo.schema as Record<string, unknown> } : {}),
+                });
                 const verdict = verifyToplocCommitment({ commitment, expectedIndices: indices, reference });
-                this.recordToplocAudit({ taskId, nodeId: dNode.nodeId, profileId: commitment.profileId, sampled: true, passed: verdict.ok, maxKl: verdict.maxKl, reason: verdict.reason, commitment });
+                this.recordToplocAudit({ taskId, nodeId: dNode.nodeId, profileId: commitment.profileId, sampled: true, passed: verdict.ok, maxKl: verdict.maxKl, reason: verdict.reason, commitment, receiptHash: !verdict.ok ? toplocSlashReceiptHash({ wallet: dNode.wallet as Address, taskId, nodeId: dNode.nodeId, maxKl: verdict.maxKl, reason: verdict.reason }) : null });
                 if (!verdict.ok) {
                   auditFailed = true;
                   this.audit.slashNode({ nodeId: dNode.nodeId, reason: `toploc_failed:${verdict.reason}`, sessionId: dSession.id });
+                  await this.slashOnChainForToploc({ node: dNode, taskId, maxKl: verdict.maxKl, reason: verdict.reason });
                 }
               } else {
                 // Without a reference implementation we still check commitment structure + Fiat-Shamir indices.
@@ -1158,11 +1212,31 @@ export class RouterCore {
   }
 
   /** Record a TOPLOC audit outcome (sampled logit verification). */
-  private recordToplocAudit(a: { taskId: string; nodeId: string; profileId: string | null; sampled: boolean; passed: boolean; maxKl: number | null; reason: string; commitment: unknown }): void {
+  private recordToplocAudit(a: { taskId: string; nodeId: string; profileId: string | null; sampled: boolean; passed: boolean; maxKl: number | null; reason: string; commitment: unknown; receiptHash?: string | null }): void {
     this.store.run(
-      'INSERT INTO toploc_audits (task_id, node_id, profile_id, sampled, passed, max_kl, reason, commitment_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      a.taskId, a.nodeId, a.profileId, a.sampled ? 1 : 0, a.passed ? 1 : 0, a.maxKl, a.reason, a.commitment ? JSON.stringify(a.commitment) : null, Date.now(),
+      'INSERT INTO toploc_audits (task_id, node_id, profile_id, sampled, passed, max_kl, reason, commitment_json, receipt_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      a.taskId, a.nodeId, a.profileId, a.sampled ? 1 : 0, a.passed ? 1 : 0, a.maxKl, a.reason, a.commitment ? JSON.stringify(a.commitment) : null, a.receiptHash ?? null, Date.now(),
     );
+  }
+
+  /**
+   * On-chain TOPLOC slash: `CredzClearinghouse.slashWithToplocReceipt` seizes
+   * the node wallet's staker bond + escrowed yield when a logit-divergence
+   * receipt exceeds the threshold. Best-effort: failures are audited and never
+   * block the request path (the local slash already applied).
+   */
+  private async slashOnChainForToploc(args: { node: ConnectedNode; taskId: string; maxKl: number; reason: string }): Promise<void> {
+    const chain = this.config.settlementChain;
+    if (!chain?.slashWithToplocReceipt) return;
+    if (!Number.isFinite(args.maxKl)) return; // no measured divergence → nothing to attest on-chain
+    const wallet = args.node.wallet as Address;
+    const receiptHash = toplocSlashReceiptHash({ wallet, taskId: args.taskId, nodeId: args.node.nodeId, maxKl: args.maxKl, reason: args.reason });
+    try {
+      const res = await chain.slashWithToplocReceipt({ wallet, receiptHash, divergenceKl: args.maxKl });
+      this.store.audit('toploc_slash_onchain', `on-chain staker slash submitted for ${wallet} (receipt ${receiptHash.slice(0, 12)}…)`, { wallet, receiptHash, txHash: res.txHash, maxKl: args.maxKl });
+    } catch (err) {
+      this.store.audit('toploc_slash_onchain_failed', `on-chain staker slash failed for ${wallet}: ${(err as Error).message}`, { wallet, receiptHash, maxKl: args.maxKl }, 'warn');
+    }
   }
 
   /** Inject a canary audit task (asynchronous, fire-and-forget or awaited in tests). */
@@ -1336,6 +1410,12 @@ export class RouterCore {
         rateLimit: (this.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM coroner_probes WHERE verdict = 'RATE_LIMIT'")?.n ?? 0),
       },
       slashedNodes: (this.store.get<{ n: number }>('SELECT COUNT(*) AS n FROM nodes WHERE slashed = 1')?.n ?? 0),
+      chain: {
+        chainId: this.chain.chainId,
+        verifyingContract: this.chain.verifyingContract,
+        rpcUrl: this.chain.rpcUrl ?? null,
+        settlementChainConfigured: !!this.config.settlementChain,
+      },
     };
   }
 

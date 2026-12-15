@@ -1,4 +1,4 @@
-import type { Address } from 'viem';
+import type { Address, Hex } from 'viem';
 import type { CascadeTier, Logger, ToplocObservation } from '@credz/shared';
 
 export interface ProviderEndpoints {
@@ -21,6 +21,16 @@ export interface ChainConfig {
 
 export interface SettlementChain {
   submitSettlement(input: SettlementSubmission): Promise<{ txHash: string }>;
+  /**
+   * Optional on-chain bond seizure for a verified TOPLOC divergence receipt
+   * (`CredzClearinghouse.slashWithToplocReceipt`). Implemented by
+   * `ChainSettlementChain`; mock setters may implement it to capture calls.
+   */
+  slashWithToplocReceipt?(args: { wallet: Address; receiptHash: Hex; divergenceKl: number; minKl?: number }): Promise<{ txHash: string }>;
+  /** Optional owner slash that also burns the bound nullifier (`slash(wallet, nullifier)`). */
+  slashWallet?(args: { wallet: Address; nullifier?: Hex }): Promise<{ txHash: string }>;
+  /** Optional: finalize a proposed epoch after the challenge window. */
+  finalizeEpoch?(epochId: bigint): Promise<{ txHash: string }>;
 }
 
 export interface SettlementVoucherInput {
@@ -29,6 +39,15 @@ export interface SettlementVoucherInput {
   authorizedCumulative: bigint;
   nonce: bigint;
   signature: string;
+  /** Epoch id the voucher was signed for (part of the EIP-712 payload). */
+  epochId?: bigint;
+}
+
+export interface SlashedWalletNotice {
+  wallet: Address;
+  /** Burned nullifier bound to this wallet (if any). */
+  nullifier?: Hex;
+  reason?: string;
 }
 
 export interface SettlementSubmission {
@@ -38,6 +57,8 @@ export interface SettlementSubmission {
   actualSpends: bigint[];
   vouchers: SettlementVoucherInput[];
   slashedNullifiers: string[];
+  /** Wallets slashed by audits during/for this epoch (on-chain `slash(wallet, nullifier)`). */
+  slashedWallets?: SlashedWalletNotice[];
 }
 
 export interface NotaryConfig {
@@ -47,6 +68,10 @@ export interface NotaryConfig {
   service?: unknown;
   /** Notary public address for verifying checkpoints. */
   address?: Address;
+  /** EIP-712 verifyingContract of the notary domain (defaults to `address`). */
+  verifyingContract?: Address;
+  /** Notary EIP-712 domain chain id (defaults to the service's chain id / 8453). */
+  chainId?: number;
   /** Require zkTLS proofs for session registration (production). */
   requireZk: boolean;
 }
@@ -113,7 +138,16 @@ export interface RouterConfig {
    * top-k distributions at those indices on the same execution profile.
    * Without it, audits verify structure + Fiat-Shamir indices only.
    */
-  toplocReference?: (args: { profileId: string; prompt: string; output: string; indices: number[] }) => Promise<ToplocObservation[]>;
+  toplocReference?: (args: {
+    profileId: string;
+    prompt: string;
+    output: string;
+    indices: number[];
+    /** Extra context for reference providers that replay the exact compiled request. */
+    model?: string;
+    messages?: Array<Record<string, unknown>>;
+    jsonSchema?: Record<string, unknown>;
+  }) => Promise<ToplocObservation[]>;
   /**
    * TEE verification policy: pinned Nitro root certificate + expected PCR0
    * (reproducible image build hash). Nodes that submit an attestation are
@@ -132,9 +166,24 @@ export interface RouterConfig {
   };
   /** Require confidential (HPKE-to-enclave) routing for every request (default false; per-request header opts in). */
   requireConfidential?: boolean;
+  /**
+   * Built-in TOPLOC reference oracle. When set, the router creates a reference
+   * provider that teacher-forces the audited output against this runtime
+   * (`POST <baseUrl>/chat/completions` with `score_output`). Useful when the
+   * local vLLM/mock endpoint lives at a known URL. Explicit `toplocReference`
+   * takes precedence.
+   */
+  toplocOracle?: {
+    /** Base URL of the trusted reference runtime (OpenAI-compatible). */
+    baseUrl: string;
+    apiKey?: string;
+    defaultModel?: string;
+    profileModels?: Record<string, string>;
+    timeoutMs?: number;
+  };
 }
 
-export interface ResolvedRouterConfig extends Required<Omit<RouterConfig, 'logger' | 'notary' | 'settlementChain' | 'vaultKey' | 'storePath' | 'providerQuotas' | 'nullifierSalt' | 'auditWallet' | 'cascadeTiers' | 'toplocReference' | 'tee'>> {
+export interface ResolvedRouterConfig extends Required<Omit<RouterConfig, 'logger' | 'notary' | 'settlementChain' | 'vaultKey' | 'storePath' | 'providerQuotas' | 'nullifierSalt' | 'auditWallet' | 'cascadeTiers' | 'toplocReference' | 'toplocOracle' | 'tee'>> {
   logger: Logger;
   notary: NotaryConfig;
   settlementChain?: SettlementChain;

@@ -11,3 +11,4 @@ export * from './client.js';
 export * from './settlement.js';
 export * from './voucher-store.js';
 export * from './confidential.js';
+export * from './chain.js';

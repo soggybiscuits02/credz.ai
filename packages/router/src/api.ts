@@ -126,7 +126,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   app.get('/', async (_req, reply) => reply.type('text/html; charset=utf-8').send(dashboardHtml));
   app.get('/dashboard', async (_req, reply) => reply.type('text/html; charset=utf-8').send(dashboardHtml));
 
-  app.get('/v1/health', async () => ({ ok: true, service: 'credz-router', version: '2.2.0', time: Date.now() }));
+  app.get('/v1/health', async () => ({ ok: true, service: 'credz-router', version: '2.3.0', time: Date.now() }));
 
   app.get('/v1/stats', async () => core.stats());
 
@@ -388,6 +388,189 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   app.post('/v1/admin/quota/reset', async () => {
     core.quota.resetAllWindows();
     return { ok: true };
+  });
+
+  // ---------------------------------------------------------------------
+  // Chain / settlement transparency + operator actions (full blueprint)
+  // ---------------------------------------------------------------------
+
+  app.get('/v1/chain', async () => {
+    const chain = core.config.settlementChain as
+      | {
+          chain?: { id: number; name?: string };
+          clearinghouse?: string;
+          enclaveRegistry?: string;
+          epochOf?: (epochId: bigint) => Promise<{ merkleRoot: string; totalAmount: bigint; proposedAt: bigint; proposer: string; status: number }>;
+        }
+      | undefined;
+    const epochId = epochIdAt();
+    let onchainEpoch: Record<string, unknown> | null = null;
+    let epochError: string | null = null;
+    if (chain?.epochOf) {
+      try {
+        const e = await chain.epochOf(BigInt(epochId));
+        onchainEpoch = { ...e, totalAmount: e.totalAmount.toString(), proposedAt: Number(e.proposedAt), status: e.status };
+      } catch (err) {
+        epochError = (err as Error).message;
+      }
+    }
+    const latest = core.settlement.getSettlement(epochId);
+    const lastOnchain = core.store.get<{ epoch_id: number; tx_hash: string | null; merkle_root: string; created_at: number }>(
+      'SELECT epoch_id, tx_hash, merkle_root, created_at FROM settlements WHERE tx_hash IS NOT NULL ORDER BY epoch_id DESC LIMIT 1',
+    );
+    return {
+      chain: core.chain,
+      settlement_chain_configured: !!core.config.settlementChain,
+      on_chain_settlement: !!chain?.epochOf,
+      clearinghouse: chain?.clearinghouse ?? null,
+      enclave_registry: chain?.enclaveRegistry ?? null,
+      current_epoch: epochId,
+      onchain_epoch: onchainEpoch,
+      onchain_epoch_error: epochError,
+      latest_local_settlement: latest
+        ? { epoch_id: latest.epochId, merkle_root: latest.merkleRoot, tree_size: latest.treeSize, tx_hash: latest.txHash }
+        : null,
+      latest_onchain_settlement: lastOnchain ?? null,
+    };
+  });
+
+  app.get('/v1/chain/epoch/:epochId', async (req, reply) => {
+    const epochId = Number((req.params as { epochId: string }).epochId);
+    if (!Number.isFinite(epochId)) return sendError(reply, 400, 'invalid epochId');
+    const chain = core.config.settlementChain as { epochOf?: (epochId: bigint) => Promise<Record<string, unknown>> } | undefined;
+    const local = core.settlement.getSettlement(epochId);
+    let onchain: Record<string, unknown> | null = null;
+    if (chain?.epochOf) {
+      try {
+        const e = await chain.epochOf(BigInt(epochId));
+        onchain = JSON.parse(JSON.stringify(e, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as Record<string, unknown>;
+      } catch (err) {
+        onchain = { error: (err as Error).message };
+      }
+    }
+    if (!local && !onchain) return sendError(reply, 404, `no settlement for epoch ${epochId}`);
+    return {
+      epoch_id: epochId,
+      local: local
+        ? { merkle_root: local.merkleRoot, tree_size: local.treeSize, total_amount_micro: local.totalAmountMicro.toString(), tx_hash: local.txHash, created_at: local.createdAt }
+        : null,
+      onchain,
+    };
+  });
+
+  // Operator: finalize a proposed epoch after the challenge window has elapsed.
+  app.post('/v1/admin/chain/finalize', async (req, reply) => {
+    const body = (req.body ?? {}) as { epoch_id?: number };
+    const epochId = body.epoch_id ?? epochIdAt();
+    const chain = core.config.settlementChain as { finalizeEpoch?: (epochId: bigint) => Promise<{ txHash: string }> } | undefined;
+    if (!chain?.finalizeEpoch) return sendError(reply, 400, 'settlement chain does not support finalizeEpoch');
+    try {
+      const res = await chain.finalizeEpoch(BigInt(epochId));
+      core.store.audit('epoch_finalized', `epoch ${epochId} finalized on-chain (tx ${res.txHash})`, { epochId, txHash: res.txHash });
+      return { ok: true, epoch_id: epochId, tx_hash: res.txHash };
+    } catch (err) {
+      return sendError(reply, 409, `finalize failed: ${(err as Error).message}`);
+    }
+  });
+
+  // Operator: on-chain slash of a wallet (`slash(wallet, nullifier)`).
+  app.post('/v1/admin/chain/slash', async (req, reply) => {
+    const body = (req.body ?? {}) as { wallet?: string; nullifier?: string };
+    if (!body.wallet || !/^0x[0-9a-fA-F]{40}$/.test(body.wallet)) return sendError(reply, 400, 'wallet (0x address) required');
+    const chain = core.config.settlementChain as { slashWallet?: (args: { wallet: `0x${string}`; nullifier?: `0x${string}` }) => Promise<{ txHash: string }> } | undefined;
+    if (!chain?.slashWallet) return sendError(reply, 400, 'settlement chain does not support on-chain slashing');
+    try {
+      const res = await chain.slashWallet({ wallet: body.wallet as `0x${string}`, ...(body.nullifier ? { nullifier: body.nullifier as `0x${string}` } : {}) });
+      core.store.audit('wallet_slashed', `wallet ${body.wallet} slashed on-chain (tx ${res.txHash})`, { wallet: body.wallet, nullifier: body.nullifier ?? null, txHash: res.txHash });
+      return { ok: true, wallet: body.wallet, tx_hash: res.txHash };
+    } catch (err) {
+      return sendError(reply, 409, `slash failed: ${(err as Error).message}`);
+    }
+  });
+
+  // Operator: seize a staker bond on a verified TOPLOC divergence receipt.
+  app.post('/v1/admin/chain/slash-toploc', async (req, reply) => {
+    const body = (req.body ?? {}) as { wallet?: string; receipt_hash?: string; divergence_kl?: number; min_kl?: number };
+    if (!body.wallet || !/^0x[0-9a-fA-F]{40}$/.test(body.wallet)) return sendError(reply, 400, 'wallet (0x address) required');
+    if (!body.receipt_hash || !/^0x[0-9a-fA-F]{64}$/.test(body.receipt_hash)) return sendError(reply, 400, 'receipt_hash (bytes32) required');
+    if (typeof body.divergence_kl !== 'number' || !Number.isFinite(body.divergence_kl)) return sendError(reply, 400, 'divergence_kl (number) required');
+    const chain = core.config.settlementChain as
+      | { slashWithToplocReceipt?: (args: { wallet: `0x${string}`; receiptHash: `0x${string}`; divergenceKl: number; minKl?: number }) => Promise<{ txHash: string }> }
+      | undefined;
+    if (!chain?.slashWithToplocReceipt) return sendError(reply, 400, 'settlement chain does not support TOPLOC receipt slashing');
+    try {
+      const res = await chain.slashWithToplocReceipt({
+        wallet: body.wallet as `0x${string}`,
+        receiptHash: body.receipt_hash as `0x${string}`,
+        divergenceKl: body.divergence_kl,
+        ...(typeof body.min_kl === 'number' ? { minKl: body.min_kl } : {}),
+      });
+      core.store.audit('toploc_slash_onchain', `staker ${body.wallet} slashed on-chain via TOPLOC receipt ${body.receipt_hash.slice(0, 12)}…`, {
+        wallet: body.wallet,
+        receiptHash: body.receipt_hash,
+        divergenceKl: body.divergence_kl,
+        txHash: res.txHash,
+      });
+      return { ok: true, wallet: body.wallet, receipt_hash: body.receipt_hash, tx_hash: res.txHash };
+    } catch (err) {
+      return sendError(reply, 409, `slash failed: ${(err as Error).message}`);
+    }
+  });
+
+  // Staker bond / slash status for a wallet (on-chain view when a chain is wired).
+  app.get('/v1/chain/stake/:wallet', async (req, reply) => {
+    const wallet = (req.params as { wallet: string }).wallet;
+    if (!/^0x[0-9a-fA-F]{40}$/.test(wallet)) return sendError(reply, 400, 'wallet must be a 0x address');
+    const chain = core.config.settlementChain as
+      | {
+          stakerBondOf?: (w: `0x${string}`) => Promise<bigint>;
+          isSlashed?: (w: `0x${string}`) => Promise<boolean>;
+        }
+      | undefined;
+    const local = core.store.get<{ wallet: string; slashed: number; trust_score: number | null }>(
+      'SELECT wallet, slashed, trust_score FROM nodes WHERE lower(wallet) = lower(?) LIMIT 1',
+      wallet,
+    );
+    let bondMicro: string | null = null;
+    let slashedOnChain: boolean | null = null;
+    let error: string | null = null;
+    if (chain?.stakerBondOf) {
+      try {
+        bondMicro = (await chain.stakerBondOf(wallet as `0x${string}`)).toString();
+        if (chain.isSlashed) slashedOnChain = await chain.isSlashed(wallet as `0x${string}`);
+      } catch (err) {
+        error = (err as Error).message;
+      }
+    }
+    return {
+      wallet,
+      bond_micro: bondMicro,
+      bond_usdc: bondMicro !== null ? microToUsdcString(BigInt(bondMicro)) : null,
+      slashed_on_chain: slashedOnChain,
+      slashed_locally: local ? local.slashed === 1 : null,
+      trust_score: local?.trust_score ?? null,
+      chain_configured: !!chain?.stakerBondOf,
+      error,
+    };
+  });
+
+  // Enclave image registry: whether a PCR0 is approved (router-attested).
+  app.get('/v1/registry/pcr0/:pcr0', async (req, reply) => {
+    const pcr0 = (req.params as { pcr0: string }).pcr0;
+    if (!/^0x[0-9a-fA-F]{96}$/.test(pcr0)) return sendError(reply, 400, 'pcr0 must be a 48-byte 0x hex string');
+    const chain = core.config.settlementChain as { isValidPcr0?: (hex: string) => Promise<boolean> } | undefined;
+    let onchain: boolean | null = null;
+    let error: string | null = null;
+    if (chain?.isValidPcr0) {
+      try {
+        onchain = await chain.isValidPcr0(pcr0);
+      } catch (err) {
+        error = (err as Error).message;
+      }
+    }
+    const tee = (core.config as unknown as { tee?: { expectedPcr0?: string } }).tee;
+    const routerPinned = tee?.expectedPcr0 ? tee.expectedPcr0.toLowerCase() === pcr0.toLowerCase() : false;
+    return { pcr0, onchain_valid: onchain, router_pinned: routerPinned, error };
   });
 
   app.post('/v1/admin/coroner/probe', async (req, reply) => {
@@ -769,7 +952,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   app.get('/v1/toploc/audits', async (req) => {
     const limit = Math.min(200, Number((req.query as { limit?: string }).limit ?? '50') || 50);
     const rows = core.store.all(
-      'SELECT id, task_id, node_id, profile_id, sampled, passed, max_kl, reason, created_at FROM toploc_audits ORDER BY id DESC LIMIT ?',
+      'SELECT id, task_id, node_id, profile_id, sampled, passed, max_kl, reason, receipt_hash, created_at FROM toploc_audits ORDER BY id DESC LIMIT ?',
       limit,
     );
     const stats = core.store.get<{ total: number; passed: number; failed: number }>(
@@ -833,7 +1016,22 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
         toploc: toplocStats ?? { total: 0, passed: 0, failed: 0, max_kl: null },
         attestations: core.listAttestations(),
         ptu: { ...core.ptu.stats(), connectors: core.ptu.listConnectors() },
-        code: { version: '2.2.0', url: 'https://github.com/soggybiscuits02/credz.ai' },
+        chain: (() => {
+          const sc = core.config.settlementChain as { chain?: { id: number; name?: string }; clearinghouse?: string; enclaveRegistry?: string } | undefined;
+          const latestOnchain = core.store.get<{ epoch_id: number; tx_hash: string | null; merkle_root: string; created_at: number }>(
+            'SELECT epoch_id, tx_hash, merkle_root, created_at FROM settlements WHERE tx_hash IS NOT NULL ORDER BY epoch_id DESC LIMIT 1',
+          );
+          return {
+            configured: !!core.config.settlementChain,
+            on_chain: !!sc,
+            chain_id: sc?.chain?.id ?? core.chain.chainId,
+            clearinghouse: sc?.clearinghouse ?? null,
+            enclave_registry: sc?.enclaveRegistry ?? null,
+            verified_contract: core.chain.verifyingContract,
+            latest_onchain_settlement: latestOnchain ?? null,
+          };
+        })(),
+        code: { version: '2.3.0', url: 'https://github.com/soggybiscuits02/credz.ai' },
       },
       economy: (() => {
         const s = (st as { settlement: Record<string, unknown> }).settlement;

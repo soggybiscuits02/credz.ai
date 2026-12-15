@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><span class="dot"></span> credz.ai <span class="pill">v2.2 · cascade + TEE + TOPLOC</span></div>
+  <div class="brand"><span class="dot"></span> credz.ai <span class="pill">v2.3 · on-chain settlement + TOPLOC oracle + zkTLS + PTU + TEE</span></div>
   <div class="pill"><span id="conn" class="live">connecting…</span></div>
 </header>
 <main>
@@ -127,6 +127,20 @@
   </section>
 
   <section class="card">
+    <h2>On-chain settlement (EIP-712 vouchers → Merkle claims → staker bonds)</h2>
+    <div class="grid" style="grid-template-columns: repeat(4,1fr); gap: 10px;">
+      <div><div class="kpi" id="chStatus">–</div><div class="sub">Settlement chain</div></div>
+      <div><div class="kpi" id="chChainId">–</div><div class="sub">Chain id</div></div>
+      <div><div class="kpi mono" id="chClearinghouse" style="font-size:13px">–</div><div class="sub">CredzClearinghouse</div></div>
+      <div><div class="kpi mono" id="chLatestEpoch" style="font-size:13px">–</div><div class="sub">Latest on-chain epoch</div></div>
+    </div>
+    <div class="sub" style="margin-top:10px;">
+      Voucher consumption (<code>settleVouchers</code>) → bonded root proposal (<code>proposeEpoch</code>) → challenge window → <code>finalizeEpoch</code> → supplier <code>claim(epochId, cumulativeEarned, proof)</code>.
+      TOPLOC divergence receipts slash staker bonds via <code>slashWithToplocReceipt</code>; approved enclave images live in <code>EnclaveRegistry</code> (48h timelock).
+    </div>
+  </section>
+
+  <section class="card">
     <h2>Supply: nodes &amp; sessions</h2>
     <div class="grid" style="grid-template-columns: 1.2fr 1fr;">
       <div class="scroll">
@@ -155,7 +169,7 @@
   </section>
 </main>
 <footer>
-  credz.ai V2.2 — compliant capacity clearinghouse. No consumer-web scraping: capacity is authorized enterprise PTU, cloud credits, and open-weight local inference.
+  credz.ai V2.3 — full-blueprint compliant capacity clearinghouse: on-chain EIP-712 settlement, Merkle claims, staker bonds, TOPLOC oracle audits, synchronous zkTLS proofs, PTU pull connector, attested enclaves. No consumer-web scraping: capacity is authorized enterprise PTU, cloud credits, and open-weight local inference.
   Data refreshes every 3s from <code>/v1/dashboard</code>.
 </footer>
 
@@ -231,6 +245,12 @@ async function refresh() {
     } else {
       $('attRows').innerHTML = '<tr><td colspan="3" class="sub">No attested nodes connected.</td></tr>';
     }
+
+    const ch = v2.chain ?? {};
+    $('chStatus').textContent = ch.on_chain ? 'live' : (ch.configured ? 'configured' : 'off-chain');
+    $('chChainId').textContent = ch.chain_id ?? '–';
+    $('chClearinghouse').textContent = ch.clearinghouse ? short(ch.clearinghouse, 18) : '–';
+    $('chLatestEpoch').textContent = ch.latest_onchain_settlement ? `#${ch.latest_onchain_settlement.epoch_id} · ${short(ch.latest_onchain_settlement.tx_hash ?? '', 12)}` : 'none yet';
 
     const ptu = v2.ptu ?? {};
     const conns = ptu.connectors ?? [];

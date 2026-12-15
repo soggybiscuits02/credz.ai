@@ -630,6 +630,32 @@ export function createMockProviderServer(opts: MockProviderServerOptions): MockP
     const basePrompt = continuationPrefix !== undefined ? messages.slice(0, -1).map((m) => String(m.content ?? '')).join('\n') : prompt;
     if (!basePrompt.trim()) return reply.code(400).send({ error: { type: 'bad_request', message: 'No messages provided' } });
 
+    // V2 TOPLOC reference scoring mode (`score_output`): teacher-force the exact
+    // output string and return its per-token top-k logprobs WITHOUT generating
+    // anything. The verifier (router TOPLOC oracle) calls this to obtain the
+    // reference distribution for the audited checkpoint indices. Deterministic:
+    // the same (prompt, output) always yields the same tokens and logprobs.
+    const scoreOutput = typeof body.score_output === 'string' ? body.score_output : undefined;
+    if (scoreOutput !== undefined) {
+      const modelForScore = model;
+      const tokens = heuristicLogprobs(scoreOutput, basePrompt);
+      return reply.code(200).send({
+        id: newId('chatcmpl', 12),
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: modelForScore,
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: scoreOutput },
+            finish_reason: 'stop',
+            logprobs: { content: tokens },
+          },
+        ],
+        usage: estimateUsage(basePrompt, scoreOutput),
+      });
+    }
+
     // V2.2 token-ID continuation: `prompt_token_ids` carries the exact token ids
     // already emitted to the buyer. The runtime continues generation from that
     // token prefix WITHOUT detokenize/retokenize of the stream itself. This mock
@@ -700,11 +726,16 @@ export function createMockProviderServer(opts: MockProviderServerOptions): MockP
     state.stats.sseStreams++;
     reply.raw.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })}\n\n`);
     const chunks = splitIntoChunks(answer, wordsPerChunk);
-    let cursor = 0;
+    // Token-aligned logprobs: heuristicLogprobs tokenizes with the same
+    // `\S+\s*|\s+` split as splitIntoChunks, so a chunk carries as many logprob
+    // tokens as it has word/whitespace parts (NOT its character length).
+    const tokenRe = /\S+\s*|\s+/g;
+    let tokCursor = 0;
     for (const c of chunks) {
       await sleep(chunkDelayMs);
-      const lpSlice = logprobTokens ? logprobTokens.slice(cursor, cursor + c.length) : undefined;
-      cursor += c.length;
+      const nTok = (c.match(tokenRe) ?? []).length;
+      const lpSlice = logprobTokens ? logprobTokens.slice(tokCursor, tokCursor + nTok) : undefined;
+      tokCursor += nTok;
       reply.raw.write(
         `data: ${JSON.stringify({
           id,
@@ -715,12 +746,12 @@ export function createMockProviderServer(opts: MockProviderServerOptions): MockP
         })}\n\n`,
       );
     }
-    if (logprobTokens && logprobTokens.length > 0) {
-      reply.raw.write(
-        `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop', logprobs: { content: logprobTokens } }] })}\n\n`,
-      );
-    }
-    reply.raw.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+    // Finish frame: only include any logprobs not already streamed (never the
+    // full list again — re-emitting would double the worker's token stream).
+    const remaining = logprobTokens ? logprobTokens.slice(tokCursor) : [];
+    reply.raw.write(
+      `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop', ...(remaining.length > 0 ? { logprobs: { content: remaining } } : {}) }] })}\n\n`,
+    );
     reply.raw.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [], usage })}\n\n`);
     reply.raw.write('data: [DONE]\n\n');
     reply.raw.end();

@@ -73,7 +73,9 @@ npm run test:contracts
 # 3) End-to-end smoke (25 checks: auth, streaming, JSON schema, batches, files, canary, settlement...)
 npm run smoke
 
-# 4) Live dev stack: mock provider + notary + router + node (+ dashboard at http://localhost:8787/)
+# 4) Live V2.3 devnet: local EVM (hardhat) + deployed contracts + mock provider + notary +
+#    router (cascade + TOPLOC oracle + zkTLS) + attested staker node + PTU sidecar (+ PTU sidecar connector)
+#    Dashboard: http://localhost:8787/   (set CREDZ_NO_CHAIN=1 to run off-chain only)
 npm run dev
 ```
 
@@ -150,6 +152,17 @@ Structural JSON tokens (or any token the grammar forced with p₁ > 0.9999) are 
 - **Automated Pareto calibration**: `calibrateCascadeThresholds` + bench `--calibrate` (200–500 prompt calibration → grid search → 1,000 holdout validation). (`packages/shared/src/cascade.ts`, `scripts/bench-phase0.ts`)
 - **Legacy consumer engines disabled by default**: `registerSession` refuses `openai`/`anthropic`/`copilot` unless `allowLegacyConsumerEngines` is explicitly set.
 
+### 7b. V2.3 — full blueprint, wired end-to-end
+
+Everything that was previously recorded off-chain or structurally checked is now executed against real components:
+
+- **On-chain settlement** — `ChainSettlementChain` (`packages/router/src/chain.ts`) implements `SettlementChain` with viem against a deployed `CredzClearinghouse`: `settleVouchers` (consumes buyer EIP-712 SpendVouchers, skipping stale/non-increasing/over-deposit vouchers) → `slash(wallet, nullifier)` for queued nullifiers → `proposeEpoch(epochId, merkleRoot, total)` (pulls the settler bond). `finalizeEpoch` after the challenge window; suppliers `claim(epochId, cumulativeEarned, proof)` via `CredzChainClient` (`packages/sdk/src/chain.ts`).
+- **Deployable contracts** — `scripts/deploy.ts` deploys `MockUSDC`, `EnclaveRegistry` (schedules + approves the reference PCR0 through the 48h timelock), and `CredzClearinghouse`, mints USDC, funds gas, and writes a manifest. `npm run deploy`; the devnet auto-deploys to a local Hardhat node (`CREDZ_NO_CHAIN=1` disables).
+- **Real TOPLOC reference oracle** — `createToplocOracle` (`packages/router/src/oracle.ts`) teacher-forces the audited output on the reference runtime (`score_output` on the local vLLM stand-in) and returns top-k distributions for the Fiat-Shamir indices; `verifyToplocCommitment` computes the real KL (honest ≈ 0, divergent > threshold). Configured via `toplocOracle` (devnet auto-wires it). A failed audit now writes a deterministic divergence receipt hash; `slashOnChainForToploc` calls `slashWithToplocReceipt` when a settlement chain is wired.
+- **Real zkTLS verification** — `verifyStatementSync` (`packages/notary/src/verify.ts`) verifies a session-registration `{statement, proof}` synchronously at `POST /v1/sessions` (schema → leaf hash → RFC-6962 inclusion → checkpoint root → EIP-712 signature recovered with `@noble/curves` + viem `hashTypedData`). The devnet runs with `notary.requireZk: true` and `allowUnverifiedSessions: false`, and seeds real notarized proofs.
+- **V2-native supply everywhere** — the devnet seeds only authorized capacity (cloud-credits + local vLLM sessions, each with a real zkTLS proof), plus an attested TEE node (`LocalEnclave` Nitro fixtures + execution receipts + pinned PCR0), a `ptu` pull-only node with a live `PtuSidecarConnector` executing leases against the local upstream, and a TOPLOC execution profile. No legacy consumer sessions.
+- **Chain APIs + dashboard** — `GET /v1/chain`, `GET /v1/chain/epoch/:id`, `GET /v1/registry/pcr0/:pcr0`, `POST /v1/admin/chain/{finalize,slash,slash-toploc}`; `v2.chain` in `/v1/dashboard`.
+
 ### 8. Unit economics
 
 `computeUnitEconomics()` reproduces the reference table: $100 retail → $30 charge (70% off, `DEFAULT_BUYER_DISCOUNT_BPS = 7000`) → $14.00 Tier-1 draft + $2.50 Tier-2 escalated + $0.15 retries + $0.25 verification + $0.60 TEE/L2 = **$17.50 cost → +$12.50 net (41.6%)**, net cost savings 82.5%.
@@ -171,6 +184,9 @@ Protocol/ops:
 | `POST /v1/sessions`, `GET /v1/sessions`, `GET /v1/nodes`, `GET /v1/slots` | Supply registry. |
 | `POST /v1/deposit`, `GET /v1/me`, `GET /v1/earnings/:wallet`, `GET /v1/settlements*` | Buyer + supplier accounting. |
 | `GET /v1/canaries`, `GET /v1/coroners`, `GET /v1/ledger`, `GET /v1/audit`, `GET /v1/nullifiers` | Transparency. |
+| `GET /v1/chain`, `GET /v1/chain/epoch/:id` | On-chain settlement status (contract addresses, epoch proposals/status, latest tx). |
+| `POST /v1/admin/chain/finalize`, `/slash`, `/slash-toploc` | Operator chain actions: finalize an epoch after the challenge window, slash a wallet/nullifier, seize a staker bond on a TOPLOC divergence receipt. |
+| `GET /v1/registry/pcr0/:pcr0` | Whether an enclave image measurement is approved on-chain and pinned by the router. |
 
 See [`docs/API.md`](docs/API.md) for schemas and examples.
 
@@ -184,7 +200,7 @@ See [`docs/API.md`](docs/API.md) for schemas and examples.
 
 ```
 packages/
-  shared/        wire, hpke, toploc, cascade, constrained, economics, models, canary, solver
+  shared/        wire, hpke, toploc, cascade, constrained, economics, models, canary, solver, contract ABIs
   attest/        Nitro COSE_Sign1 verify/build, LocalEnclave, receipts, fixtures
   tunnel/        multiplexed transport
   node/          StakerNode, engines (local/cloud/mock + legacy web engines), PTU sidecar
