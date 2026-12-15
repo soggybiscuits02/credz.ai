@@ -1,0 +1,1 @@
+{ "name": "@credz/node", "version": "1.0.0", "type": "module", "main": "src/index.ts", "exports": { ".": "./src/index.ts" }, "dependencies": { "@credz/shared": "*", "@credz/tunnel": "*", "eventsource-parser": "4.1.3" } }

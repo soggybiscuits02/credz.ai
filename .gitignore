@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+coverage/
+packages/contracts/artifacts/
+packages/contracts/cache/
+packages/contracts/typechain-types/
+*.log
+.DS_Store
+tmp/

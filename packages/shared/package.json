@@ -1,0 +1,15 @@
+{
+  "name": "@credz/shared",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7",
+    "viem": "2.58.13",
+    "gpt-tokenizer": "4.1.2",
+    "@noble/curves": "1.2.0"
+  }
+}

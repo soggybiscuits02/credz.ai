@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/shared/src",
+    "packages/tunnel/src",
+    "packages/node/src",
+    "packages/router/src",
+    "packages/sdk/src",
+    "packages/mock-provider/src",
+    "packages/notary/src",
+    "scripts",
+    "packages/attest/src"
+  ]
+}

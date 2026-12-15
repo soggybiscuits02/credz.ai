@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>credz.ai — clearinghouse for AI compute liquidity</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0b0d12; --panel: #12151d; --panel2: #171b26; --line: #232838; --text: #e6e8ef; --muted: #8b93a7; --accent: #6ee7b7; --accent2: #60a5fa; --warn: #fbbf24; --bad: #f87171; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,13,18,.9); backdrop-filter: blur(8px); z-index: 10; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+    .pill { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 10px; border-radius: 999px; }
+    .live { color: var(--accent); }
+    main { max-width: 1280px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+    h1 { font-size: 28px; margin: 0; letter-spacing: -.02em; }
+    h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+    .hero { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; }
+    .hero p { margin: 6px 0 0; color: var(--muted); max-width: 720px; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+    .kpi { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; }
+    .kpi small { font-size: 13px; color: var(--muted); font-weight: 500; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+    .good { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    code { background: var(--panel2); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; font-size: 12px; }
+    .bar { height: 10px; background: var(--panel2); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent2), var(--accent)); }
+    .split { display: grid; gap: 16px; grid-template-columns: 1.4fr 1fr; }
+    @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+    .arch { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .arch div { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 12.5px; }
+    .arch b { display: block; color: var(--accent2); margin-bottom: 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+    @media (max-width: 900px) { .arch { grid-template-columns: 1fr 1fr; } }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); }
+    .badge.ok { color: var(--accent); border-color: rgba(110,231,183,.35); background: rgba(110,231,183,.08); }
+    .badge.no { color: var(--bad); border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.08); }
+    footer { color: var(--muted); font-size: 12px; padding: 8px 24px 28px; max-width: 1280px; margin: 0 auto; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .scroll { max-height: 320px; overflow: auto; }
+  </style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> credz.ai <span class="pill">v2.2 · cascade + TEE + TOPLOC</span></div>
+  <div class="pill"><span id="conn" class="live">connecting…</span></div>
+</header>
+<main>
+  <section class="hero">
+    <div>
+      <h1>Clearinghouse for AI compute liquidity</h1>
+      <p>Buyers get frontier models at a 70% discount through a draft-and-verify cascade over verifiable enterprise capacity. Every request is metered, audited, and settled on-chain — with prompts sealed to attested enclaves.</p>
+    </div>
+    <div class="pill" id="epoch">epoch —</div>
+  </section>
+
+  <section class="grid" id="kpis"></section>
+
+  <section class="split">
+    <div class="card">
+      <h2>Cascade (Tier 1 draft → Tier 2 frontier)</h2>
+      <div class="grid" style="grid-template-columns: repeat(3, 1fr); gap: 12px;">
+        <div><div class="kpi" id="tier1">–</div><div class="sub">Tier-1 accepted (draft)</div></div>
+        <div><div class="kpi" id="tier2">–</div><div class="sub">Tier-2 escalated</div></div>
+        <div><div class="kpi" id="escRate">–</div><div class="sub">Escalation rate</div></div>
+      </div>
+      <div style="margin-top:16px;">
+        <div class="sub" style="display:flex;justify-content:space-between;"><span>Acceptance vs escalation</span><span id="acceptLabel">–</span></div>
+        <div class="bar" style="margin-top:6px;"><i id="acceptBar" style="width:0%"></i></div>
+      </div>
+      <div class="sub" style="margin-top:14px;">Thresholds: <code>τ_global = <span id="tauG">-0.22</span></code> <code>τ_margin = <span id="tauM">0.35</span></code> <code>schema valid required</code></div>
+    </div>
+    <div class="card">
+      <h2>Unit economics</h2>
+      <div class="kpi" id="buyerSpend">–</div><div class="sub">Buyer spend (USDC)</div>
+      <div style="margin-top:14px;display:grid;gap:8px;">
+        <div style="display:flex;justify-content:space-between;"><span class="sub">Minters</span><span class="mono" id="ecoMinter">–</span></div>
+        <div style="display:flex;justify-content:space-between;"><span class="sub">Stakers</span><span class="mono" id="ecoStaker">–</span></div>
+        <div style="display:flex;justify-content:space-between;"><span class="sub">Audit reserve</span><span class="mono" id="ecoAudit">–</span></div>
+        <div style="display:flex;justify-content:space-between;"><span class="sub">Treasury</span><span class="mono" id="ecoTreasury">–</span></div>
+      </div>
+      <div class="sub" style="margin-top:12px;">Reference: $100 retail → $30 charge → $17.50 cost → <b class="good">+$12.50 (41.6%)</b></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>How a request flows</h2>
+    <div class="arch">
+      <div><b>1 · Gateway</b>Buyer authenticates with an EIP-712 spend voucher. Request is compiled natively (messages, tools, JSON schema) with XGrammar constrained decoding.</div>
+      <div><b>2 · Tier-1 draft</b>Open-weight model on PTU/local capacity generates the draft with per-token logprobs. Accepted iff mean semantic logprob ≥ τ_global, min margin ≥ τ_margin, and schema valid.</div>
+      <div><b>3 · Tier-2 escalate</b>Low-confidence drafts go to the frontier model via enterprise cloud credits or the pull-only PTU connector. Streams fail over at the commit boundary.</div>
+      <div><b>4 · Verify &amp; settle</b>Sampled TOPLOC logit audits, TEE-signed receipts, Confidential routing via HPKE to an attested enclave. Earnings settle by Merkle root on L2.</div>
+    </div>
+  </section>
+
+  <section class="split">
+    <div class="card">
+      <h2>TOPLOC logit audits</h2>
+      <div class="grid" style="grid-template-columns: repeat(4,1fr); gap: 10px; margin-bottom: 12px;">
+        <div><div class="kpi" id="tlTotal">–</div><div class="sub">Audits</div></div>
+        <div><div class="kpi good" id="tlPassed">–</div><div class="sub">Passed</div></div>
+        <div><div class="kpi bad" id="tlFailed">–</div><div class="sub">Failed</div></div>
+        <div><div class="kpi" id="tlMaxKl">–</div><div class="sub">Max KL</div></div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Task</th><th>Node</th><th>Profile</th><th>KL</th><th>Result</th></tr></thead>
+          <tbody id="tlRows"><tr><td colspan="5" class="sub">No audits yet — sampling rate is configurable.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>TEE enclave attestations</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Node</th><th>PCR0</th><th>Module</th></tr></thead>
+          <tbody id="attRows"><tr><td colspan="3" class="sub">No attested nodes connected.</td></tr></tbody>
+        </table>
+      </div>
+      <h2 style="margin-top:18px;">PTU pull-only connectors</h2>
+      <div class="sub" id="ptuStats">No PTU connectors.</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Supply: nodes &amp; sessions</h2>
+    <div class="grid" style="grid-template-columns: 1.2fr 1fr;">
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Node</th><th>Engines</th><th>In-flight</th><th>Status</th></tr></thead>
+          <tbody id="nodeRows"></tbody>
+        </table>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Session</th><th>Provider</th><th>Status</th><th>Models</th></tr></thead>
+          <tbody id="sessRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Recent tasks</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Task</th><th>Model</th><th>Engine</th><th>Tier</th><th>Tokens</th><th>Latency</th><th>Status</th></tr></thead>
+        <tbody id="taskRows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer>
+  credz.ai V2.2 — compliant capacity clearinghouse. No consumer-web scraping: capacity is authorized enterprise PTU, cloud credits, and open-weight local inference.
+  Data refreshes every 3s from <code>/v1/dashboard</code>.
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtUsd = (s) => { const n = Number(s); return Number.isFinite(n) ? '$' + n.toFixed(4) : (s ?? '–'); };
+const short = (s, n = 10) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n) + '…' : s) : '–');
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function kpi(label, value, sub, cls = '') {
+  return `<div class="card"><div class="sub">${esc(label)}</div><div class="kpi ${cls}">${value}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
+}
+
+async function refresh() {
+  try {
+    const d = await fetch('/v1/dashboard').then((r) => r.json());
+    $('conn').textContent = 'live';
+    $('epoch').textContent = 'epoch ' + d.epoch_id;
+    const v2 = d.v2 ?? {};
+    const cascade = v2.cascade ?? { counts: { tier1: 0, tier2: 0 }, escalationRate: 0, thresholds: {} };
+    const toploc = v2.toploc ?? { total: 0, passed: 0, failed: 0, max_kl: null };
+    const st = d.stats ?? {};
+    const nodes = d.nodes ?? [];
+    const sessions = d.sessions ?? [];
+    const online = nodes.filter((n) => n.online).length;
+
+    $('kpis').innerHTML = [
+      kpi('Nodes online', `${online}<small> / ${nodes.length}</small>`, `${st.nodes?.connected ?? online} connected now`),
+      kpi('Active sessions', `${st.sessions?.active ?? 0}<small> / ${st.sessions?.total ?? 0}</small>`, 'quota sessions registered'),
+      kpi('Escalation rate', `${((cascade.escalationRate ?? 0) * 100).toFixed(1)}%`, 'gate ≤ 18%', (cascade.escalationRate ?? 0) <= 0.18 ? 'good' : 'warn'),
+      kpi('TOPLOC audits', `${toploc.passed ?? 0}<small> / ${toploc.total ?? 0} passed</small>`, toploc.failed ? `${toploc.failed} failed` : 'no failures', toploc.failed ? 'bad' : 'good'),
+      kpi('Attested enclaves', `${(v2.attestations ?? []).length}`, 'Nitro/TDX verified'),
+      kpi('Buyer spend', fmtUsd(d.economy?.buyer_spend_usdc), 'micro-USDC ledger → USDC'),
+    ].join('');
+
+    $('tier1').textContent = cascade.counts?.tier1 ?? 0;
+    $('tier2').textContent = cascade.counts?.tier2 ?? 0;
+    $('escRate').textContent = `${((cascade.escalationRate ?? 0) * 100).toFixed(1)}%`;
+    const total = (cascade.counts?.tier1 ?? 0) + (cascade.counts?.tier2 ?? 0);
+    const accept = total ? (cascade.counts.tier1 / total) * 100 : 0;
+    $('acceptBar').style.width = accept.toFixed(1) + '%';
+    $('acceptLabel').textContent = total ? `${accept.toFixed(1)}% accepted at Tier 1 (${total} requests)` : 'no cascade traffic yet';
+    $('tauG').textContent = cascade.thresholds?.tauGlobal ?? -0.22;
+    $('tauM').textContent = cascade.thresholds?.tauMargin ?? 0.35;
+
+    $('buyerSpend').textContent = fmtUsd(d.economy?.buyer_spend_usdc);
+    $('ecoMinter').textContent = fmtUsd(d.economy?.minter_usdc);
+    $('ecoStaker').textContent = fmtUsd(d.economy?.staker_usdc);
+    $('ecoAudit').textContent = fmtUsd(d.economy?.audit_usdc);
+    $('ecoTreasury').textContent = fmtUsd(d.economy?.treasury_usdc);
+
+    $('tlTotal').textContent = toploc.total ?? 0;
+    $('tlPassed').textContent = toploc.passed ?? 0;
+    $('tlFailed').textContent = toploc.failed ?? 0;
+    $('tlMaxKl').textContent = toploc.max_kl != null ? Number(toploc.max_kl).toFixed(4) : '–';
+
+    const audits = await fetch('/v1/toploc/audits?limit=20').then((r) => r.json()).catch(() => ({ data: [] }));
+    if ((audits.data ?? []).length) {
+      $('tlRows').innerHTML = audits.data.map((a) => `<tr>
+        <td class="mono">${esc(short(a.task_id, 16))}</td>
+        <td class="mono">${esc(short(a.node_id, 14))}</td>
+        <td class="mono">${esc(short(a.profile_id ?? '–', 12))}</td>
+        <td class="mono">${a.max_kl != null ? Number(a.max_kl).toFixed(4) : '–'}</td>
+        <td><span class="badge ${a.passed ? 'ok' : 'no'}">${a.passed ? 'pass' : 'fail'}</span></td></tr>`).join('');
+    }
+
+    const atts = v2.attestations ?? [];
+    if (atts.length) {
+      $('attRows').innerHTML = atts.map((a) => `<tr>
+        <td class="mono">${esc(short(a.nodeId, 14))}</td>
+        <td class="mono">${esc(short(a.pcrs?.['0'] ?? '–', 14))}</td>
+        <td>${esc(a.moduleId)}</td></tr>`).join('');
+    } else {
+      $('attRows').innerHTML = '<tr><td colspan="3" class="sub">No attested nodes connected.</td></tr>';
+    }
+
+    const ptu = v2.ptu ?? {};
+    const conns = ptu.connectors ?? [];
+    $('ptuStats').innerHTML = conns.length
+      ? conns.map((c) => `<code>${esc(short(c.nodeId, 14))}</code> util ${(c.utilization * 100).toFixed(0)}% · in-flight ${c.inFlight}/${c.maxConcurrent}`).join('<br/>')
+      : `<span class="sub">No PTU connectors. Leases: ${ptu.queued ?? 0} queued, ${ptu.leased ?? 0} leased, ${ptu.completed ?? 0} completed, ${ptu.preempted ?? 0} preempted.</span>`;
+
+    $('nodeRows').innerHTML = nodes.length
+      ? nodes.map((n) => `<tr><td class="mono">${esc(short(n.id, 16))}</td><td>${(n.engines ?? []).map((e) => `<span class="badge">${esc(e)}</span>`).join(' ')}</td><td>${n.inFlight ?? 0}</td><td><span class="badge ${n.online ? 'ok' : ''}">${n.online ? 'online' : 'offline'}</span></td></tr>`).join('')
+      : '<tr><td colspan="4" class="sub">No nodes.</td></tr>';
+
+    $('sessRows').innerHTML = sessions.length
+      ? sessions.slice(0, 20).map((s) => `<tr><td class="mono">${esc(short(s.id, 16))}</td><td>${esc(s.provider)}</td><td><span class="badge ${s.effective_status === 'ACTIVE' ? 'ok' : ''}">${esc(s.effective_status)}</span></td><td class="mono">${esc((s.models ?? []).join(', ').slice(0, 40))}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="sub">No sessions.</td></tr>';
+
+    const tasks = d.recent_tasks ?? [];
+    $('taskRows').innerHTML = tasks.length
+      ? tasks.map((t) => `<tr>
+          <td class="mono">${esc(short(t.id, 16))}</td><td>${esc(t.model)}</td><td>${esc(t.engine ?? '–')}</td>
+          <td>${t.is_canary ? '<span class="badge">canary</span>' : (t.route_tier ? `<span class="badge">${esc(t.route_tier)}${t.escalated ? ' ↑' : ''}</span>` : '–')}</td>
+          <td class="mono">${t.input_tokens ?? 0}/${t.output_tokens ?? 0}</td>
+          <td class="mono">${t.total_ms != null ? t.total_ms + 'ms' : '–'}</td>
+          <td><span class="badge ${t.status === 'completed' ? 'ok' : (t.status === 'failed' ? 'no' : '')}">${esc(t.status)}</span></td></tr>`).join('')
+      : '<tr><td colspan="7" class="sub">No tasks yet.</td></tr>';
+  } catch (err) {
+    $('conn').textContent = 'offline';
+    $('conn').style.color = 'var(--bad)';
+  }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
