@@ -1,0 +1,49 @@
+{
+  "name": "credz-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "credz.ai \u2014 DePIN clearinghouse for AI compute liquidity: OpenAI-compatible router, verifiable canary/coroner audits, zkTLS-nullifier session registry, EIP-712 metering and L2 Merkle settlement.",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "packages/tunnel",
+    "packages/node",
+    "packages/router",
+    "packages/sdk",
+    "packages/mock-provider",
+    "packages/notary",
+    "packages/contracts",
+    "packages/attest"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run test:unit && npm run test:contracts",
+    "test:unit": "node --disable-warning=ExperimentalWarning --import tsx --test packages/shared/test/*.test.ts packages/attest/test/*.test.ts packages/tunnel/test/*.test.ts packages/node/test/*.test.ts packages/mock-provider/test/*.test.ts packages/notary/test/*.test.ts packages/sdk/test/*.test.ts packages/router/test/*.test.ts",
+    "test:contracts": "cd packages/contracts && npx hardhat test",
+    "compile:contracts": "cd packages/contracts && npx hardhat compile",
+    "dev": "node --disable-warning=ExperimentalWarning --import tsx scripts/dev.ts",
+    "seed": "node --disable-warning=ExperimentalWarning --import tsx scripts/seed-demo.ts",
+    "smoke": "node --disable-warning=ExperimentalWarning --import tsx scripts/smoke.ts"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",
+    "@nomicfoundation/hardhat-ethers": "3.1.4",
+    "@openzeppelin/contracts": "5.6.1",
+    "@types/node": "22.20.8",
+    "chai": "4.5.0",
+    "ethers": "6.17.0",
+    "hardhat": "2.30.0",
+    "hpke-js": "^1.8.1",
+    "solc": "0.8.30",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@fastify/multipart": "^9.3.0",
+    "@peculiar/x509": "^3.1.0",
+    "cbor-x": "^1.6.9"
+  }
+}

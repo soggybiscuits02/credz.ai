@@ -1,0 +1,212 @@
+import type { Address } from 'viem';
+import type { CascadeTier, Logger, ToplocObservation } from '@credz/shared';
+
+export interface ProviderEndpoints {
+  openai: string;
+  anthropic: string;
+  copilot: string;
+  cloud: string;
+}
+
+export interface ChainConfig {
+  /** L2 chain id (Base = 8453). */
+  chainId: number;
+  /** Deployed DePINComputeClearinghouse address. */
+  verifyingContract: Address;
+  /** Optional RPC URL for on-chain settlement submission. */
+  rpcUrl?: string;
+  /** Orchestrator private key for submitting settlements (0x-prefixed). */
+  orchestratorPrivateKey?: string;
+}
+
+export interface SettlementChain {
+  submitSettlement(input: SettlementSubmission): Promise<{ txHash: string }>;
+}
+
+export interface SettlementVoucherInput {
+  buyer: Address;
+  /** cumulativeUsdc signed by the buyer (authorization ceiling) */
+  authorizedCumulative: bigint;
+  nonce: bigint;
+  signature: string;
+}
+
+export interface SettlementSubmission {
+  epochId: bigint;
+  merkleRoot: string;
+  buyers: Address[];
+  actualSpends: bigint[];
+  vouchers: SettlementVoucherInput[];
+  slashedNullifiers: string[];
+}
+
+export interface NotaryConfig {
+  /** Base URL of the notary HTTP service (if separate). */
+  url?: string;
+  /** Embedded notary service instance (dev mode runs it in-process). */
+  service?: unknown;
+  /** Notary public address for verifying checkpoints. */
+  address?: Address;
+  /** Require zkTLS proofs for session registration (production). */
+  requireZk: boolean;
+}
+
+export interface RouterConfig {
+  storePath?: string;
+  /** Vault key pair (PEM). If omitted, generated and persisted in store kv. */
+  vaultKey?: { publicKey: string; privateKey: string };
+  endpoints: ProviderEndpoints;
+  chain: ChainConfig;
+  notary?: NotaryConfig;
+  /** Protocol salt for direct-probe nullifiers. */
+  nullifierSalt?: string;
+  /** Buyer discount vs retail list price, bps. */
+  buyerDiscountBps?: number;
+  /** Probability a buyer task triggers an extra canary audit task. */
+  canaryRate?: number;
+  /** Max concurrent tasks per batch worker. */
+  batchConcurrency?: number;
+  /** Max dispatch attempts across nodes before failing a task. */
+  maxAttempts?: number;
+  /** Consumer web engines silently truncate above this token count. */
+  consumerEffectiveContext?: number;
+  /** Wallet receiving treasury share. */
+  treasuryWallet: Address;
+  /** Wallet funding audit reserve; defaults to treasury. */
+  auditWallet?: Address;
+  /** Provider quota profile overrides. */
+  providerQuotas?: Record<string, { requests: number; windowSeconds: number; minJitterMs?: number }>;
+  logger?: Logger;
+  /** On-chain settlement submitter (optional in dev). */
+  settlementChain?: SettlementChain;
+  /** Default per-request max output tokens when buyer doesn't set max_tokens. */
+  defaultMaxOutputTokens?: number;
+  /** Allow session registration without zkTLS proof (dev only). */
+  allowUnverifiedSessions?: boolean;
+  /**
+   * V2.2: allow registering legacy V1 consumer-subscription providers
+   * (`openai`, `anthropic`, `copilot`). Default FALSE — V2 supply routing is
+   * authorized capacity only (enterprise cloud credits, PTU, local open-weight).
+   * The legacy engines remain in the tree for reference/tests, but a production
+   * router refuses to register consumer sessions unless this is explicitly set
+   * (tests that exercise the legacy paths opt in).
+   */
+  allowLegacyConsumerEngines?: boolean;
+  /** Auto-settle at epoch boundary (24h cron). */
+  autoSettle?: boolean;
+  /** Minimum deposit required for buyers (micro-USDC). */
+  minDepositMicro?: number;
+  // ---- V2: cascade + verification + PTU + TEE ----
+  /** Enable the two-tier draft/verify cascade (default true; needs tier-1 capacity). */
+  cascadeEnabled?: boolean;
+  /** Per-model cascade tiers (default DEFAULT_CASCADE_TIERS). */
+  cascadeTiers?: Record<string, CascadeTier>;
+  /** Mean semantic logprob threshold below which the draft escalates (default -0.22). */
+  cascadeTauGlobal?: number;
+  /** Min token margin below which the draft escalates (default 0.35). */
+  cascadeTauMargin?: number;
+  /** Probability a tier-1 accepted task is sampled for TOPLOC logit verification (default 0.005). */
+  toplocAuditRate?: number;
+  /**
+   * Optional reference-logprob provider for TOPLOC KL checks. Receives the
+   * task/prompt/output and audited checkpoint indices; returns the reference
+   * top-k distributions at those indices on the same execution profile.
+   * Without it, audits verify structure + Fiat-Shamir indices only.
+   */
+  toplocReference?: (args: { profileId: string; prompt: string; output: string; indices: number[] }) => Promise<ToplocObservation[]>;
+  /**
+   * TEE verification policy: pinned Nitro root certificate + expected PCR0
+   * (reproducible image build hash). Nodes that submit an attestation are
+   * verified at hello; confidential routing only uses verified nodes.
+   */
+  tee?: {
+    /** PEM or DER root certificate (path or bytes). */
+    rootCert: string | Buffer;
+    /** Expected PCR0 hex (sha384 of the reproducible enclave image). */
+    expectedPcr0: string;
+    /** Optional expected PCR1/PCR2. */
+    expectedPcr1?: string;
+    expectedPcr2?: string;
+    /** Max attestation age in ms (default 10 min). */
+    maxAgeMs?: number;
+  };
+  /** Require confidential (HPKE-to-enclave) routing for every request (default false; per-request header opts in). */
+  requireConfidential?: boolean;
+}
+
+export interface ResolvedRouterConfig extends Required<Omit<RouterConfig, 'logger' | 'notary' | 'settlementChain' | 'vaultKey' | 'storePath' | 'providerQuotas' | 'nullifierSalt' | 'auditWallet' | 'cascadeTiers' | 'toplocReference' | 'tee'>> {
+  logger: Logger;
+  notary: NotaryConfig;
+  settlementChain?: SettlementChain;
+  storePath: string;
+  providerQuotas: Record<string, { requests: number; windowSeconds: number; minJitterMs?: number }>;
+  nullifierSalt: string;
+  auditWallet: Address;
+}
+
+export interface SessionRow {
+  id: string;
+  provider: string;
+  engine: string;
+  minter_wallet: string;
+  nullifier: string;
+  plan: string | null;
+  models: string;
+  status: string;
+  status_until: number | null;
+  credentials_sealed: string;
+  quota_requests: number;
+  quota_window_seconds: number;
+  min_jitter_ms: number;
+  window_start: number;
+  window_count: number;
+  last_request_at: number | null;
+  assigned_node: string | null;
+  trust_score: number;
+  total_requests: number;
+  total_output_tokens: number;
+  created_at: number;
+  updated_at: number;
+  note: string | null;
+}
+
+export interface NodeRow {
+  id: string;
+  wallet: string;
+  version: string | null;
+  engines: string | null;
+  models: string | null;
+  region: string | null;
+  asn_type: string | null;
+  has_webgpu: number;
+  vram_gb: number;
+  max_streams: number;
+  connected: number;
+  connected_at: number | null;
+  last_seen_at: number | null;
+  trust_score: number;
+  slashed: number;
+  stats: string | null;
+  created_at: number;
+}
+
+export interface SlotRow {
+  slot_id: string;
+  node_id: string;
+  session_id: string;
+  engine: string;
+  models: string;
+  active: number;
+  created_at: number;
+}
+
+/** Maps a session provider to the node execution mode + node engine kind. */
+export const PROVIDER_ENGINE: Record<string, { mode: 'SESSION_PROXY' | 'COPILOT' | 'CLOUD_CREDITS' | 'LOCAL_WEBGPU' | 'PTU_SIDECAR' | 'MOCK'; engine: string }> = {
+  openai: { mode: 'SESSION_PROXY', engine: 'openai_web' },
+  anthropic: { mode: 'SESSION_PROXY', engine: 'anthropic_web' },
+  copilot: { mode: 'COPILOT', engine: 'copilot' },
+  cloud: { mode: 'CLOUD_CREDITS', engine: 'cloud' },
+  mock: { mode: 'MOCK', engine: 'mock' },
+  local: { mode: 'LOCAL_WEBGPU', engine: 'local' },
+  ptu: { mode: 'PTU_SIDECAR', engine: 'ptu' },
+};

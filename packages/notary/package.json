@@ -1,0 +1,1 @@
+{ "name": "@credz/notary", "version": "1.0.0", "type": "module", "main": "src/index.ts", "exports": { ".": "./src/index.ts" }, "dependencies": { "@credz/shared": "*", "viem": "2.58.13" } }

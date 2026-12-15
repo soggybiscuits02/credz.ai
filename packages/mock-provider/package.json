@@ -1,0 +1,1 @@
+{ "name": "@credz/mock-provider", "version": "1.0.0", "type": "module", "main": "src/index.ts", "exports": { ".": "./src/index.ts" }, "dependencies": { "@credz/shared": "*", "gpt-tokenizer": "4.1.2", "fastify": "5.12.9" } }

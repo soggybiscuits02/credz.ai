@@ -1,0 +1,20 @@
+{
+  "name": "@credz/router",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@credz/shared": "*",
+    "@credz/tunnel": "*",
+    "@credz/notary": "*",
+    "fastify": "5.12.9",
+    "@fastify/cors": "11.4.3",
+    "@fastify/static": "11.0.0",
+    "viem": "2.58.13",
+    "@fastify/multipart": "9.3.0",
+    "@credz/attest": "*"
+  }
+}

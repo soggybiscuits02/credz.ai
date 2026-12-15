@@ -1,0 +1,44 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@credz/shared": [
+        "packages/shared/src/index.ts"
+      ],
+      "@credz/tunnel": [
+        "packages/tunnel/src/index.ts"
+      ],
+      "@credz/node": [
+        "packages/node/src/index.ts"
+      ],
+      "@credz/router": [
+        "packages/router/src/index.ts"
+      ],
+      "@credz/sdk": [
+        "packages/sdk/src/index.ts"
+      ],
+      "@credz/mock-provider": [
+        "packages/mock-provider/src/index.ts"
+      ],
+      "@credz/notary": [
+        "packages/notary/src/index.ts"
+      ],
+      "@credz/attest": [
+        "packages/attest/src/index.ts"
+      ]
+    }
+  }
+}
