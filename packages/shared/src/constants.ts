@@ -13,15 +13,23 @@ export const BPS = 10_000;
 export const DEFAULT_BUYER_DISCOUNT_BPS = 7_000;
 
 /**
+ * Protocol / escrow fee on every consumed buyer voucher delta: 18%.
+ * Mirrors `CredzClearinghouse.PROTOCOL_FEE_BPS` (immutable on-chain constant).
+ * The contract splits each consumed delta into 18% treasury fee + 82% supplier pool.
+ */
+export const PROTOCOL_FEE_BPS = 1_800;
+export const SUPPLIER_POOL_BPS = BPS - PROTOCOL_FEE_BPS;
+
+/**
  * Revenue split of every micro-USDC a buyer pays.
  * Treasury takes the remainder so the split is always exact (conservation).
- * minter 50% | staker 30% | audit reserve 2% | treasury 18%.
+ * minter 50% | staker 30% | audit reserve 2% | treasury 18% (== PROTOCOL_FEE_BPS).
  */
 export const REVENUE_SPLIT_BPS = {
   minter: 5_000,
   staker: 3_000,
   audit: 200,
-  treasury: 10_000 - 5_000 - 3_000 - 200,
+  treasury: PROTOCOL_FEE_BPS,
 } as const;
 
 export const MICRO_USDC_PER_USDC = 1_000_000n;

@@ -334,6 +334,10 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       slashed_nullifiers: rec.slashedNullifiers,
       tx_hash: rec.txHash,
       created_at: rec.createdAt,
+      buyer_spend_micro: rec.buyerSpendMicro?.toString() ?? null,
+      protocol_fee_micro: rec.protocolFeeMicro?.toString() ?? null,
+      supplier_pool_micro: rec.supplierPoolMicro?.toString() ?? null,
+      cumulative_spends: rec.cumulativeSpends ?? null,
     };
   });
 
@@ -374,6 +378,13 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       submitted_on_chain: result.submittedOnChain,
       proofs: result.proofs,
       slashed_nullifiers: result.slashedNullifiers,
+      // V3 protocol fee (18% on-chain escrow) + metered buyer spend snapshot
+      buyer_spend_micro: (result.buyerSpendMicro ?? 0n).toString(),
+      protocol_fee_micro: (result.protocolFeeMicro ?? 0n).toString(),
+      protocol_fee_usdc: microToUsdcString(result.protocolFeeMicro ?? 0n),
+      supplier_pool_micro: (result.supplierPoolMicro ?? 0n).toString(),
+      supplier_pool_usdc: microToUsdcString(result.supplierPoolMicro ?? 0n),
+      cumulative_spends: result.cumulativeSpends ?? {},
     };
   });
 

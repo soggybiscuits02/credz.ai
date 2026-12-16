@@ -21,7 +21,7 @@ import {
   type Logger,
   type MerkleTree,
 } from '@credz/shared';
-import { epochIdAt } from '@credz/shared';
+import { epochIdAt, PROTOCOL_FEE_BPS } from '@credz/shared';
 import type { Store } from './store.js';
 import type { Ledger } from './ledger.js';
 import type { ResolvedRouterConfig, SettlementSubmission, SettlementVoucherInput, SlashedWalletNotice } from './types.js';
@@ -37,6 +37,14 @@ export interface SettlementEpochRecord {
   slashedNullifiers: Hex[];
   txHash: string | null;
   createdAt: number;
+  /** Gross buyer spend metered through this epoch (equals on-chain `totalConsumed`). */
+  buyerSpendMicro?: bigint;
+  /** Protocol fee (18% of buyer spend) — accrued on-chain to the treasury escrow. */
+  protocolFeeMicro?: bigint;
+  /** Supplier pool (82% of buyer spend) — funds every Merkle claim. */
+  supplierPoolMicro?: bigint;
+  /** Per-buyer metered cumulative spend submitted on-chain (`settleVouchersWithAmounts`). */
+  cumulativeSpends?: Record<string, string>;
 }
 
 export interface SettlementResult extends SettlementEpochRecord {
@@ -55,7 +63,11 @@ export class SettlementEngine {
 
   /** Build and persist the settlement for `epochId` (default: current epoch). */
   async settleEpoch(epochId: number = epochIdAt()): Promise<SettlementResult> {
-    const cumulative = this.ledger.cumulativeEarnings(epochId);
+    // Supplier claim tree: every earning wallet EXCEPT the treasury. The
+    // treasury's 18% protocol fee is accrued on-chain when vouchers are
+    // consumed and withdrawn via `withdrawProtocolFees` — putting it in the
+    // supplier tree too would double-pay it and break the 82% pool cap.
+    const cumulative = this.ledger.supplierCumulativeEarnings(epochId);
     const entries = cumulative.map((c) => ({
       wallet: c.wallet as Address,
       cumulativeEarned: c.earnedMicro,
@@ -63,13 +75,19 @@ export class SettlementEngine {
     }));
     const tree = buildMerkleTree(entries.map((e) => e.leaf));
 
-    // Buyers: highest-nonce voucher on file, with actual spends for this epoch.
+    // Buyers: highest-nonce voucher on file, with actual spends for this epoch
+    // and their metered cumulative spend through `epochId` (what the chain
+    // consumes via `settleVouchersWithAmounts` — never the whole signed cap).
     const vouchers = this.store.all<{ buyer: string; epoch_id: number; cumulative_micro: number; nonce: number; signature: string }>(
       'SELECT * FROM vouchers ORDER BY buyer',
     );
     const spendByBuyer = new Map<string, bigint>();
     for (const s of this.ledger.buyerSpendInEpoch(epochId)) {
       spendByBuyer.set(s.buyer.toLowerCase(), (spendByBuyer.get(s.buyer.toLowerCase()) ?? 0n) + s.amountMicro);
+    }
+    const meteredCumulative = new Map<string, bigint>();
+    for (const c of this.ledger.buyerCumulativeSpends(epochId)) {
+      meteredCumulative.set(c.buyer.toLowerCase(), c.cumulativeMicro);
     }
     const buyers = vouchers
       .filter((v) => spendByBuyer.has(v.buyer.toLowerCase()) || v.epoch_id === epochId)
@@ -81,19 +99,28 @@ export class SettlementEngine {
         epochId: BigInt(v.epoch_id),
       }));
 
+    // Fee accounting snapshot (the on-chain contract splits each consumed delta
+    // into 18% protocol fee + 82% supplier pool; these mirror that arithmetic).
+    const buyerSpendMicro = this.ledger.buyerSpendCumulative(epochId);
+    const protocolFeeMicro = (buyerSpendMicro * BigInt(PROTOCOL_FEE_BPS)) / 10_000n;
+    const supplierPoolMicro = buyerSpendMicro - protocolFeeMicro;
+    const cumulativeSpends: Record<string, string> = {};
+    for (const b of buyers) cumulativeSpends[b.buyer.toLowerCase()] = (meteredCumulative.get(b.buyer.toLowerCase()) ?? 0n).toString();
+    const totalLeafMicro = entries.reduce((s, e) => s + e.cumulativeEarned, 0n);
+
     // Slashed nullifiers queued for burn (with the wallet that was bound to them).
     const slashedRows = this.store.all<{ nullifier: string; session_id: string | null; provider: string | null; minter_wallet: string | null; burned_reason: string | null }>(
       'SELECT nullifier, session_id, provider, minter_wallet, burned_reason FROM nullifiers WHERE burned = 1',
     );
     const slashedNullifiers = slashedRows.map((r) => r.nullifier as Hex);
 
-    const totalAmountMicro = entries.reduce((s, e) => s + e.cumulativeEarned, 0n);
+    const totalAmountMicro = totalLeafMicro;
     const now = Date.now();
 
     this.store.tx(() => {
       this.store.run(
-        `INSERT INTO settlements (epoch_id, merkle_root, leaves_json, tree_size, total_amount_micro, buyers_json, slashed_nullifiers, tx_hash, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO settlements (epoch_id, merkle_root, leaves_json, tree_size, total_amount_micro, buyers_json, slashed_nullifiers, tx_hash, created_at, buyer_spend_micro, protocol_fee_micro, supplier_pool_micro, cumulative_spends_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(epoch_id) DO UPDATE SET
            merkle_root = excluded.merkle_root,
            leaves_json = excluded.leaves_json,
@@ -102,7 +129,11 @@ export class SettlementEngine {
            buyers_json = excluded.buyers_json,
            slashed_nullifiers = excluded.slashed_nullifiers,
            tx_hash = COALESCE(excluded.tx_hash, settlements.tx_hash),
-           created_at = excluded.created_at`,
+           created_at = excluded.created_at,
+           buyer_spend_micro = excluded.buyer_spend_micro,
+           protocol_fee_micro = excluded.protocol_fee_micro,
+           supplier_pool_micro = excluded.supplier_pool_micro,
+           cumulative_spends_json = excluded.cumulative_spends_json`,
         epochId,
         tree.root,
         JSON.stringify(entries.map((e) => ({ wallet: e.wallet, cumulativeEarned: e.cumulativeEarned.toString(), leaf: e.leaf }))),
@@ -115,6 +146,10 @@ export class SettlementEngine {
         JSON.stringify(slashedNullifiers),
         null,
         now,
+        Number(buyerSpendMicro),
+        Number(protocolFeeMicro),
+        Number(supplierPoolMicro),
+        JSON.stringify(cumulativeSpends),
       );
       this.ledger.markSettled(epochId);
     });
@@ -149,6 +184,7 @@ export class SettlementEngine {
         merkleRoot: tree.root,
         buyers: buyers.map((b) => b.buyer),
         actualSpends: buyers.map((b) => spendByBuyer.get(b.buyer.toLowerCase()) ?? 0n),
+        cumulativeSpends: buyers.map((b) => meteredCumulative.get(b.buyer.toLowerCase()) ?? 0n),
         vouchers: buyers.map((b) => ({ ...b }) as SettlementVoucherInput),
         slashedNullifiers,
         slashedWallets,
@@ -185,6 +221,10 @@ export class SettlementEngine {
       createdAt: now,
       proofs,
       submittedOnChain,
+      buyerSpendMicro,
+      protocolFeeMicro,
+      supplierPoolMicro,
+      cumulativeSpends,
     };
   }
 
@@ -199,6 +239,10 @@ export class SettlementEngine {
       slashed_nullifiers: string;
       tx_hash: string | null;
       created_at: number;
+      buyer_spend_micro: number | null;
+      protocol_fee_micro: number | null;
+      supplier_pool_micro: number | null;
+      cumulative_spends_json: string | null;
     }>('SELECT * FROM settlements WHERE epoch_id = ?', epochId);
     if (!row) return null;
     const leaves = JSON.parse(row.leaves_json) as Array<{ wallet: string; cumulativeEarned: string; leaf: Hex }>;
@@ -213,6 +257,8 @@ export class SettlementEngine {
       slashedNullifiers: JSON.parse(row.slashed_nullifiers ?? '[]') as Hex[],
       txHash: row.tx_hash,
       createdAt: row.created_at,
+      ...(row.buyer_spend_micro !== null ? { buyerSpendMicro: BigInt(row.buyer_spend_micro), protocolFeeMicro: BigInt(row.protocol_fee_micro ?? 0), supplierPoolMicro: BigInt(row.supplier_pool_micro ?? 0) } : {}),
+      ...(row.cumulative_spends_json ? { cumulativeSpends: JSON.parse(row.cumulative_spends_json) as Record<string, string> } : {}),
     };
   }
 
@@ -227,6 +273,6 @@ export class SettlementEngine {
   }
 
   listSettlements(limit = 30): Array<Record<string, unknown>> {
-    return this.store.all('SELECT epoch_id, merkle_root, tree_size, total_amount_micro, tx_hash, created_at FROM settlements ORDER BY epoch_id DESC LIMIT ?', limit);
+    return this.store.all('SELECT epoch_id, merkle_root, tree_size, total_amount_micro, tx_hash, created_at, buyer_spend_micro, protocol_fee_micro, supplier_pool_micro FROM settlements ORDER BY epoch_id DESC LIMIT ?', limit);
   }
 }

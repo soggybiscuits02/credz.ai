@@ -202,7 +202,11 @@ CREATE TABLE IF NOT EXISTS settlements (
   buyers_json TEXT,
   slashed_nullifiers TEXT,
   tx_hash TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  buyer_spend_micro INTEGER,
+  protocol_fee_micro INTEGER,
+  supplier_pool_micro INTEGER,
+  cumulative_spends_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS files (
@@ -322,6 +326,12 @@ export class Store {
     // Full-blueprint: TOPLOC divergence slash receipt hash (on-chain slash binding).
     const auditCols = new Set(this.all<{ name: string }>("PRAGMA table_info('toploc_audits')").map((r) => r.name));
     if (!auditCols.has('receipt_hash')) this.db.exec('ALTER TABLE toploc_audits ADD COLUMN receipt_hash TEXT');
+    // V3: on-chain 18% protocol fee snapshot per settlement epoch.
+    const settleCols = new Set(this.all<{ name: string }>("PRAGMA table_info('settlements')").map((r) => r.name));
+    if (!settleCols.has('buyer_spend_micro')) this.db.exec('ALTER TABLE settlements ADD COLUMN buyer_spend_micro INTEGER');
+    if (!settleCols.has('protocol_fee_micro')) this.db.exec('ALTER TABLE settlements ADD COLUMN protocol_fee_micro INTEGER');
+    if (!settleCols.has('supplier_pool_micro')) this.db.exec('ALTER TABLE settlements ADD COLUMN supplier_pool_micro INTEGER');
+    if (!settleCols.has('cumulative_spends_json')) this.db.exec('ALTER TABLE settlements ADD COLUMN cumulative_spends_json TEXT');
   }
 
   /** Run a function inside an immediate transaction. */

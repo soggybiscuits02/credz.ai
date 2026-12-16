@@ -1,1 +1,17 @@
-{ "name": "@credz/sdk", "version": "1.0.0", "type": "module", "main": "src/index.ts", "exports": { ".": "./src/index.ts" }, "dependencies": { "@credz/shared": "*", "@credz/attest": "*", "viem": "2.58.13" }, "devDependencies": { "openai": "7.74.1" } }
+{
+  "name": "@credz/sdk",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@credz/attest": "1.0.0",
+    "@credz/shared": "*",
+    "viem": "2.58.13"
+  },
+  "devDependencies": {
+    "openai": "7.74.1"
+  }
+}

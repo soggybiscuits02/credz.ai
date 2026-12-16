@@ -7,14 +7,14 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@credz/attest": "1.0.0",
+    "@credz/notary": "*",
     "@credz/shared": "*",
     "@credz/tunnel": "*",
-    "@credz/notary": "*",
-    "fastify": "5.12.9",
     "@fastify/cors": "11.4.3",
-    "@fastify/static": "11.0.0",
-    "viem": "2.58.13",
     "@fastify/multipart": "9.3.0",
-    "@credz/attest": "*"
+    "@fastify/static": "11.0.0",
+    "fastify": "5.12.9",
+    "viem": "2.58.13"
   }
 }

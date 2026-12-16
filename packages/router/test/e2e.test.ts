@@ -220,10 +220,29 @@ test('e2e: batch API executes JSONL file and produces output', async () => {
 test('e2e: settlement produces a Merkle root and proofs that verify', async () => {
   const res = await fetch(`${apiUrl}/v1/admin/settlement/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
   assert.equal(res.status, 200);
-  const j = (await res.json()) as { merkle_root: string; tree_size: number; proofs: Array<{ wallet: string; proof: string[]; cumulativeEarned: string }>; total_amount_micro: string };
+  const j = (await res.json()) as {
+    merkle_root: string;
+    tree_size: number;
+    proofs: Array<{ wallet: string; proof: string[]; cumulativeEarned: string }>;
+    total_amount_micro: string;
+    buyer_spend_micro: string;
+    protocol_fee_micro: string;
+    supplier_pool_micro: string;
+  };
   assert.ok(j.merkle_root.startsWith('0x'));
-  assert.ok(j.tree_size >= 3);
-  assert.ok(j.proofs.length >= 3);
+  // V3: the supplier claim tree contains supplier/payable wallets only — the
+  // treasury's 18% fee is accrued on-chain at voucher consumption and withdrawn
+  // via `withdrawProtocolFees`, so the treasury is NOT a leaf.
+  assert.ok(j.tree_size >= 2);
+  assert.ok(j.proofs.length >= 2);
+  assert.ok(!j.proofs.some((p) => p.wallet.toLowerCase() === demoSigner('treasury').signer.address.toLowerCase()), 'treasury must not be a supplier leaf');
+  // Fee snapshot: 18% + 82% split of metered buyer spend.
+  const spend = BigInt(j.buyer_spend_micro);
+  const fee = BigInt(j.protocol_fee_micro);
+  const pool = BigInt(j.supplier_pool_micro);
+  assert.ok(spend > 0n, 'buyer spend metered');
+  assert.equal(fee, (spend * 1800n) / 10_000n, '18% protocol fee');
+  assert.equal(fee + pool, spend, 'fee + supplier pool conserve buyer spend');
   // Verify every proof against the root using the same leaf formula as the contract.
   const { settlementLeaf, buildMerkleTree } = await import('@credz/shared');
   const leaves = j.proofs.map((p) => settlementLeaf(p.wallet as `0x${string}`, BigInt(p.cumulativeEarned)));

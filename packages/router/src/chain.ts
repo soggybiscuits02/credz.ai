@@ -5,9 +5,11 @@
  * `viem` wallet calls against a deployed `CredzClearinghouse`:
  *
  *   submitSettlement(input):
- *     1. `settleVouchers(vouchers, signatures)` — consume each buyer's
- *        EIP-712 SpendVoucher up to its signed cumulative cap (funds move from
- *        buyers' deposits into `totalConsumed`, which caps supplier payouts).
+ *     1. `settleVouchersWithAmounts(vouchers, signatures, cumulativeSpends)` —
+ *        consume each buyer's EIP-712 SpendVoucher up to their METERED
+ *        cumulative spend (bounded by the signed cap). The contract debits the
+ *        buyer exactly what was spent, accrues 18% to the treasury fee escrow,
+ *        and routes 82% into the supplier claim pool.
  *        Vouchers that are already consumed (stale nonce / non-increasing cap)
  *        or exceed the buyer's current on-chain deposit are skipped so a single
  *        bad voucher can never brick an epoch settlement.
@@ -94,8 +96,13 @@ export class ChainSettlementChain implements SettlementChain {
     //    not increasing, or exceeding the buyer's current deposit).
     const voucherArgs: Array<{ buyer: Address; epochId: bigint; cumulativeUsdc: bigint; nonce: bigint }> = [];
     const signatures: Hex[] = [];
+    const consumeAmounts: bigint[] = [];
     const seen = new Set<string>();
-    for (const v of input.vouchers) {
+    // Metered cumulative spend per buyer (parallel to input.vouchers). If the
+    // caller didn't provide cumulativeSpends, fall back to the epoch's actual
+    // spend (the old full-cap behavior is never the default anymore).
+    for (let vi = 0; vi < input.vouchers.length; vi++) {
+      const v = input.vouchers[vi];
       if (v.authorizedCumulative <= 0n) continue;
       if (!v.signature || !v.signature.startsWith('0x')) continue;
       const key = v.buyer.toLowerCase();
@@ -110,8 +117,12 @@ export class ChainSettlementChain implements SettlementChain {
         this.logger?.debug(`skip voucher for ${key}: nonce ${v.nonce} already consumed (>= ${consumedNonce})`);
         continue;
       }
-      if (v.authorizedCumulative <= consumed) {
-        this.logger?.debug(`skip voucher for ${key}: cumulative cap not increasing`);
+      // Metered cumulative spend for this buyer (provided by SettlementEngine).
+      // Fallback: the per-epoch actual spend (never the whole voucher cap).
+      const metered = input.cumulativeSpends?.[vi] ?? (input.actualSpends[vi] ?? 0n);
+      const target = metered < v.authorizedCumulative ? metered : v.authorizedCumulative;
+      if (target <= consumed) {
+        this.logger?.debug(`skip voucher for ${key}: metered cumulative spend ${target} not above consumed ${consumed}`);
         continue;
       }
       if (v.authorizedCumulative > deposit) {
@@ -125,19 +136,20 @@ export class ChainSettlementChain implements SettlementChain {
         nonce: v.nonce,
       });
       signatures.push(v.signature as Hex);
+      consumeAmounts.push(target);
     }
     if (voucherArgs.length > 0) {
       const tx = await this.walletClient.writeContract({
         address: this.clearinghouse,
         abi: CLEARINGHOUSE_ABI,
-        functionName: 'settleVouchers',
-        args: [voucherArgs, signatures],
+        functionName: 'settleVouchersWithAmounts',
+        args: [voucherArgs, signatures, consumeAmounts],
         chain: this.chain,
         account: this.account,
       });
       await this.publicClient.waitForTransactionReceipt({ hash: tx });
       this.lastVoucherTxHash = tx;
-      this.logger?.info(`settleVouchers(${voucherArgs.length} vouchers) mined: ${tx}`);
+      this.logger?.info(`settleVouchersWithAmounts(${voucherArgs.length} vouchers) mined: ${tx}`);
     }
 
     // 2. Burn queued nullifiers and slash their bound wallet.
@@ -153,6 +165,8 @@ export class ChainSettlementChain implements SettlementChain {
       // Already proposed (or finalized): nothing more to do on-chain.
       return { txHash: this.lastProposeTxHash ?? ('0x' as string) };
     }
+    // `totalAmount` is informational metadata on the proposal; the payout cap
+    // is enforced against on-chain `totalSupplierPoolFunded` (82% of consumed).
     const total = input.actualSpends.reduce((s, v) => s + v, 0n);
     const txHash = await this.walletClient.writeContract({
       address: this.clearinghouse,

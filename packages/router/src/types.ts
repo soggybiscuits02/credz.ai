@@ -54,7 +54,14 @@ export interface SettlementSubmission {
   epochId: bigint;
   merkleRoot: string;
   buyers: Address[];
+  /** Spend in this epoch only (informational / audit). */
   actualSpends: bigint[];
+  /**
+   * Metered cumulative spend per buyer through this epoch — what the chain
+   * consumes via `settleVouchersWithAmounts` (bounded by the signed voucher
+   * ceiling). If omitted, falls back to summing with `actualSpends`.
+   */
+  cumulativeSpends?: bigint[];
   vouchers: SettlementVoucherInput[];
   slashedNullifiers: string[];
   /** Wallets slashed by audits during/for this epoch (on-chain `slash(wallet, nullifier)`). */
