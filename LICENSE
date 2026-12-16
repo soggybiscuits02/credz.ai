@@ -1,0 +1,30 @@
+credz.ai — Source-Available Proprietary License
+
+Copyright (c) 2026 credz.ai. All rights reserved.
+
+This software and its source code, documentation, and associated files (the
+"Software") are the proprietary property of credz.ai and are made available
+for evaluation, development, and review purposes only.
+
+1. No license or other right is granted to use, copy, modify, merge, publish,
+   distribute, sublicense, sell, or otherwise commercialize the Software, in
+   whole or in part, except as expressly authorized in writing by credz.ai.
+
+2. You may view the Software and run it locally for evaluation and
+   non-commercial testing. Any use in production, any redistribution, and any
+   derivative work requires prior written permission from credz.ai.
+
+3. The Software is provided "AS IS", without warranty of any kind, express or
+   implied, including but not limited to the warranties of merchantability,
+   fitness for a particular purpose and noninfringement. In no event shall the
+   authors or copyright holders be liable for any claim, damages or other
+   liability, whether in an action of contract, tort or otherwise, arising
+   from, out of or in connection with the Software or the use or other
+   dealings in the Software.
+
+4. All third-party names (OpenAI, Anthropic, GitHub Copilot, AWS, Microsoft
+   Azure, Google Vertex, Meta, DeepSeek, Qwen, and others) are used
+   descriptively. credz.ai is not affiliated with, endorsed by, or sponsored
+   by any of them.
+
+For licensing inquiries, contact the repository owner.

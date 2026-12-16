@@ -1,4 +1,4 @@
-# credz.ai — Security, Privacy & Compliance Model (V2.3)
+# credz.ai — Security, Privacy & Compliance Model (V3 / protocol 2.3.0)
 
 This document describes the threat model, the guarantees each mechanism provides, what is *not* guaranteed, and the compliance boundaries of the protocol.
 
@@ -147,6 +147,13 @@ Streaming responses can fail after bytes have been delivered. The implementation
 - [ ] Monitor PTU connector utilization/preempt counts (`/v1/ptu/leases`).
 - [ ] Confirm no `openai_web`/`anthropic_web`/`copilot` sessions exist in production (`GET /v1/sessions`).
 - [ ] Run the Phase 0 benchmark on real hardware and record the gate results before launch.
+- [ ] **V3:** set `CREDZ_ADMIN_TOKEN` (or pass `adminToken` to `createApiServer`) so `/v1/admin/*` is
+      authenticated; without it admin routes are open and a boot warning is logged.
+- [ ] **V3:** pass a `rateLimit: { capacity, refillPerSecond }` token bucket to `createApiServer`.
+- [ ] **V3:** set `requireSignedDeposits: true` so `POST /v1/deposit` needs an EIP-712 `DepositAuth`
+      signature; confirm the dev faucet is off (`CREDZ_DEV_FAUCET` unset) — it 404s outside devnet.
+- [ ] **V3:** confirm `GET /v1/chain/fees` shows `on_chain: true` with the expected treasury and
+      `withdrawProtocolFees` is reachable only by that treasury.
 
 ---
 
@@ -175,6 +182,33 @@ Streaming responses can fail after bytes have been delivered. The implementation
   cumulative caps, cap ≤ deposit) before `proposeEpoch(epochId, root, total)`; supplier payouts are
   bounded by `totalConsumed` and claimed with Merkle proofs (`claim`). Stale, non-increasing or
   over-deposit vouchers are skipped client-side so one bad voucher cannot brick an epoch.
+
+## 8c. V3 API hardening & fee-transparency guarantees
+
+- **Admin surface is authenticated.** `/v1/admin/*` requires `Authorization: Bearer <token>` or
+  `x-credz-admin-token`; the comparison is constant-time (`crypto.timingSafeEqual`). Token = option
+  `adminToken` ?? `CREDZ_ADMIN_TOKEN`; unset ⇒ routes stay open with a boot warning (dev/test only).
+- **Baseline security headers** on every response: `x-content-type-options: nosniff`,
+  `x-frame-options: DENY`, `referrer-policy: no-referrer`, `content-security-policy`, `x-credz-version`.
+- **Per-IP rate limiting** (opt-in token bucket) on mutating routes, excluding GET/HEAD/OPTIONS and
+  `/v1/internal/*` (PTU sidecar traffic); excess → `429 rate_limit_error rate_limited`.
+- **Signed deposits.** `requireSignedDeposits: true` makes `/v1/deposit` verify an EIP-712
+  `DepositAuth { buyer, amountMicro, nonce, deadline }` signature over the clearinghouse domain;
+  missing/expired/invalid → `401` (`deposit_signature_required|expired|invalid`). A supplied signature
+  is always verified so a forged one is never silently ignored.
+- **Dev faucet is loopback-only.** `POST /v1/dev/voucher` returns 404 unless `CREDZ_DEV_FAUCET=1`
+  **and** the request comes from loopback; it only ever signs for the deterministic `buyer-demo` key.
+- **18% fee is immutable.** `PROTOCOL_FEE_BPS = 1800` and `SUPPLIER_POOL_BPS = 8200` are Solidity
+  `constant`s — no admin setter exists. Per consumed voucher delta the contract accrues
+  `floor(delta * 1800 / 10000)` to `pendingProtocolFees` and funds the supplier pool with the
+  remainder (`fee + pool == delta`). Only the treasury can `withdrawProtocolFees`.
+- **Transparency endpoints** (`GET /v1/chain/fees`, `/v1/chain`, `/v1/dashboard`) expose the take rate,
+  treasury address, accrued/withdrawn fee, and funded supplier pool so the fee cannot be changed or
+  hidden covertly (it can only be verified against the on-chain constants).
+- **Proof-of-ZK bundles are verified honestly.** `POST /v1/proofs/verify` runs offline structural
+  checks and reports a **tier** derived only from evidence actually present (`full` → `none`) plus a
+  `pending[]` list of network-dependent checks (TEE root/PCR0, oracle KL, notary inclusion, burn
+  table). It is composed evidence, not a succinct zk-SNARK — see `docs/PROOFS.md`.
 
 ## 9. Residual risks
 

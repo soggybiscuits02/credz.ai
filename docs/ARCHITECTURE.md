@@ -238,7 +238,7 @@ Writes a JSON report (default `tmp/phase0-report.json`); exits 2 on NO-GO.
 
 ---
 
-## 10. Full blueprint (V2.3) — what is wired end-to-end
+## 10a. Full blueprint (V2.3) — what is wired end-to-end
 
 | Blueprint piece | Implementation |
 |---|---|
@@ -250,6 +250,20 @@ Writes a JSON report (default `tmp/phase0-report.json`); exits 2 on NO-GO.
 | **V2-native devnet & seed** | `scripts/dev.ts` + `scripts/seed-helpers.ts`: local EVM, deployed contracts, live settlement chain, attested staker node (Nitro fixtures + execution receipts + pinned PCR0), cloud-credits + local sessions with zkTLS proofs, `ptu` node + live `PtuSidecarConnector`, real TOPLOC audits, on-chain buyer deposit + epoch proposal. No legacy consumer sessions. |
 | **Chain APIs + dashboard** | `/v1/chain`, `/v1/chain/epoch/:id`, `/v1/registry/pcr0/:pcr0`, `/v1/admin/chain/{finalize,slash,slash-toploc}`, `v2.chain` in `/v1/dashboard`, dashboard chain card. |
 
+## 10b. V3 additions — fee escrow, PTU engine, extension, proof-of-zk, hardened API
+
+| Piece | Implementation |
+|---|---|
+| **Immutable 18/82 fee split** | `CredzClearinghouse.PROTOCOL_FEE_BPS = 1800` / `SUPPLIER_POOL_BPS = 8200` (constants). `settleVouchersWithAmounts(vouchers, sigs, cumulativeSpends)` debits the metered cumulative delta per voucher and splits it on-chain: `fee = floor(δ·1800/10000)` → `pendingProtocolFees` (treasury `withdrawProtocolFees`), remainder → supplier pool (`totalSupplierPoolFunded`, claim cap). Supplier Merkle excludes the treasury. `totalLiabilities` includes pending fees + held bonds. |
+| **Router settlement accounting** | `SettlementEngine` returns `buyerSpendMicro`, `protocolFeeMicro`, `supplierPoolMicro`, `cumulativeSpends` (persisted on `settlements`: `buyer_spend_micro`, `protocol_fee_micro`, `supplier_pool_micro`, `cumulative_spends_json`); `ChainSettlementChain` exposes `protocolFeeBps`, `pendingProtocolFees`, `totalProtocolFeesAccrued`, `totalProtocolFeesWithdrawn`, `totalSupplierPoolFunded`, `treasury`. |
+| **Fee transparency API** | `GET /v1/chain/fees` (off-chain mirror + on-chain escrow views, graceful `on_chain: false`), `GET /v1/chain` gains `protocol_fee_bps`/`supplier_pool_bps`, `GET /v1/dashboard` gains `v2.protocol` + `v2.chain_fees`. |
+| **API hardening** | `packages/router/src/api.ts`: optional admin bearer auth (`adminToken` / `CREDZ_ADMIN_TOKEN`, constant-time) on `/v1/admin/*`; security headers on every response; optional per-IP token-bucket rate limiter on mutating routes; EIP-712 `DepositAuth` verification on `/v1/deposit` when `requireSignedDeposits` (default off) or a signature is supplied. |
+| **PTU tunnel engine in the node** | `packages/node/src/engines/ptu.ts` (`makePtuEngine`, mode `PTU_SIDECAR`): `{base}{pathPrefix}/chat/completions` where `base = creds.baseUrl ?? opts.baseUrl ?? endpoints.cloud`, `pathPrefix` default `/cloud/v1`, model = `creds.deployment ?? targetModel`; missing key → `EngineError('missing_credentials')`. Registered by the runner when `'ptu'` is enabled (`NodeConfig.ptuBaseUrl`). |
+| **Browser seller node** | `packages/extension` (MV3, plain JS): `service-worker.js` owns config + offscreen doc + `chrome.alarms` keep-alive; `offscreen.js` runs `connector.js`'s poll loop; `popup.html/js` configures `local`/`cloud`/`ptu`; `scripts/pack-extension.mjs` builds the zip. Same `/v1/internal/ptu/*` protocol as the VPC sidecar. |
+| **Proof-of-zk evidence layer** | `packages/shared/src/zk.ts`: `ZkProofBundle`, `buildZkProofBundle`, `verifyZkProofBundle` (offline structural checks, tier `full`→`none`, `pending[]`), `zkProofTier`, `zkNullifierFor`. Router: `POST /v1/proofs/verify`, `GET /v1/proofs/summary`. See `docs/PROOFS.md`. |
+| **Live multi-view dashboard** | `packages/web/public/index.html` rewritten as a 7-view SPA (overview/cascade/supply/audits/settlement/protocol/playground): 3 s `/v1/dashboard` poll, `/v1/toploc/audits`, `/v1/coroners`, `/v1/nullifiers`, `/v1/chain/fees`, `/v1/models`, and a chat playground that uses the loopback-only dev voucher faucet (`POST /v1/dev/voucher`). |
+| **Dev-only voucher faucet** | `POST /v1/dev/voucher` in `api.ts`: 404 unless `CREDZ_DEV_FAUCET=1` **and** remote is loopback; signs a voucher for `buyer-demo`. Devnet sets the env var. |
+
 ## 11. Known boundaries / future work
 
 - The mock provider stands in for a real vLLM/XGrammar runtime and real frontier APIs; the KL threshold and accuracy gates must be re-measured on real GPUs during the 7-day Phase 0.
@@ -257,3 +271,5 @@ Writes a JSON report (default `tmp/phase0-report.json`); exits 2 on NO-GO.
 - `CredzChainClient.claim` is the supplier claim path; on-chain finalization is permissionless after the challenge window (`POST /v1/admin/chain/finalize` is the operator convenience).
 - Cloud KMS/HSM for the vault key and production RPC signing/monitoring remain operational hardening (the settlement adapter signs with a local key in devnet).
 - The legacy consumer engines remain compiled (and tested via existing unit tests) but are not registered for production sessions; they can be deleted in a cleanup pass.
+- The proof-of-zk layer is **composed evidence**, not a succinct zk-SNARK: `verifyZkProofBundle` checks structure and reports tiers + pending network checks; the TEE root pin, oracle KL, notary inclusion and burn table remain layered on top (`docs/PROOFS.md`).
+- V3 hardening defaults are opt-in (`requireSignedDeposits` off, `adminToken` unset ⇒ open with warning, `rateLimit` off) so existing dev/test flows keep working; production must enable them (`docs/SETUP.md`).
