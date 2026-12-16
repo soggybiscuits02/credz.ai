@@ -174,6 +174,12 @@ export interface RouterConfig {
   /** Require confidential (HPKE-to-enclave) routing for every request (default false; per-request header opts in). */
   requireConfidential?: boolean;
   /**
+   * Require an EIP-712 DepositAuth signature from the buyer on POST /v1/deposit
+   * (default false for dev/test; production deployments should set true or run
+   * deposits exclusively through on-chain `CredzClearinghouse.deposit`).
+   */
+  requireSignedDeposits?: boolean;
+  /**
    * Built-in TOPLOC reference oracle. When set, the router creates a reference
    * provider that teacher-forces the audited output against this runtime
    * (`POST <baseUrl>/chat/completions` with `score_output`). Useful when the

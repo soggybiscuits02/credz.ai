@@ -4,283 +4,732 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>credz.ai — clearinghouse for AI compute liquidity</title>
+  <meta name="description" content="credz.ai: OpenAI-compatible clearinghouse for verifiable AI compute — 18% on-chain protocol escrow, 82% supplier pool, TOPLOC audits, TEE attestations, PTU pull connectors." />
   <style>
-    :root { color-scheme: dark; --bg: #0b0d12; --panel: #12151d; --panel2: #171b26; --line: #232838; --text: #e6e8ef; --muted: #8b93a7; --accent: #6ee7b7; --accent2: #60a5fa; --warn: #fbbf24; --bad: #f87171; }
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d12; --bg2: #0e1118; --panel: #12151d; --panel2: #171b26; --line: #232838; --line2: #2c3347;
+      --text: #e6e8ef; --muted: #8b93a7; --accent: #6ee7b7; --accent2: #60a5fa; --accent3: #c084fc; --warn: #fbbf24; --bad: #f87171;
+      --radius: 14px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body { margin: 0; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-    header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,13,18,.9); backdrop-filter: blur(8px); z-index: 10; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
-    .pill { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 10px; border-radius: 999px; }
-    .live { color: var(--accent); }
-    main { max-width: 1280px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
-    h1 { font-size: 28px; margin: 0; letter-spacing: -.02em; }
-    h2 { font-size: 15px; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
-    .hero { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; }
-    .hero p { margin: 6px 0 0; color: var(--muted); max-width: 720px; }
-    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
-    .kpi { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; }
+    a { color: var(--accent2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, .mono { font-family: var(--mono); font-size: 12px; }
+    code { background: var(--panel2); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; }
+
+    /* layout */
+    .shell { display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; }
+    aside { border-right: 1px solid var(--line); background: var(--bg2); padding: 18px 14px; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 6px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; padding: 0 6px 14px; }
+    .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+    .brand small { display: block; font-weight: 500; color: var(--muted); font-size: 11px; letter-spacing: 0; }
+    nav a { display: flex; align-items: center; gap: 9px; color: var(--muted); padding: 8px 10px; border-radius: 9px; font-size: 13px; font-weight: 500; cursor: pointer; }
+    nav a:hover { background: var(--panel); color: var(--text); text-decoration: none; }
+    nav a.active { background: linear-gradient(90deg, rgba(96,165,250,.14), rgba(110,231,183,.08)); color: var(--text); border: 1px solid var(--line2); }
+    nav a .ico { width: 16px; text-align: center; }
+    aside .spacer { flex: 1; }
+    aside .foot { font-size: 11px; color: var(--muted); padding: 0 6px; line-height: 1.5; }
+    .pill { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; }
+    .live { color: var(--accent); } .live.off { color: var(--bad); }
+    main { padding: 22px 26px 60px; max-width: 1340px; width: 100%; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+    .topbar h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; }
+    .topbar .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+    .topbar .right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    /* primitives */
+    section.view { display: none; } section.view.active { display: block; animation: fade .18s ease; }
+    @keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+    h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+    .grid.g2 { grid-template-columns: repeat(2, 1fr); } .grid.g3 { grid-template-columns: repeat(3, 1fr); } .grid.g4 { grid-template-columns: repeat(4, 1fr); }
+    .split { display: grid; gap: 16px; grid-template-columns: 1.4fr 1fr; }
+    @media (max-width: 1050px) { .split, .grid.g2, .grid.g3, .grid.g4 { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; }
+    .card.flat { padding: 14px 16px; }
+    .kpi { font-size: 27px; font-weight: 700; letter-spacing: -.02em; margin-top: 3px; font-variant-numeric: tabular-nums; }
     .kpi small { font-size: 13px; color: var(--muted); font-weight: 500; }
-    .sub { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
-    .good { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 5px; }
+    .good { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--accent2); } .vio { color: var(--accent3); }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-    code { background: var(--panel2); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; font-size: 12px; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; position: sticky; top: 0; background: var(--panel); }
+    tbody tr:hover { background: rgba(255,255,255,.02); }
+    .scroll { max-height: 380px; overflow: auto; }
     .bar { height: 10px; background: var(--panel2); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
-    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent2), var(--accent)); }
-    .split { display: grid; gap: 16px; grid-template-columns: 1.4fr 1fr; }
-    @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
-    .arch { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-    .arch div { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 12.5px; }
-    .arch b { display: block; color: var(--accent2); margin-bottom: 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
-    @media (max-width: 900px) { .arch { grid-template-columns: 1fr 1fr; } }
-    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent2), var(--accent)); transition: width .4s ease; }
+    .bar.warn > i { background: linear-gradient(90deg, var(--warn), #f97316); }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); white-space: nowrap; }
     .badge.ok { color: var(--accent); border-color: rgba(110,231,183,.35); background: rgba(110,231,183,.08); }
     .badge.no { color: var(--bad); border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.08); }
-    footer { color: var(--muted); font-size: 12px; padding: 8px 24px 28px; max-width: 1280px; margin: 0 auto; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .scroll { max-height: 320px; overflow: auto; }
+    .badge.info { color: var(--accent2); border-color: rgba(96,165,250,.35); background: rgba(96,165,250,.08); }
+    .badge.warn { color: var(--warn); border-color: rgba(251,191,36,.35); background: rgba(251,191,36,.08); }
+    .empty { color: var(--muted); text-align: center; padding: 18px; }
+    .arch { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .arch > div { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 12.5px; }
+    .arch b { display: block; color: var(--accent2); margin-bottom: 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+    @media (max-width: 900px) { .arch { grid-template-columns: 1fr 1fr; } .shell { grid-template-columns: 1fr; } aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; } aside .spacer, aside .foot { display: none; } }
+    .fee-bar { display: flex; height: 26px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); font-size: 11px; font-weight: 600; }
+    .fee-bar > span { display: flex; align-items: center; justify-content: center; color: #05130c; white-space: nowrap; }
+    .fee-minter { background: #6ee7b7; } .fee-staker { background: #60a5fa; } .fee-audit { background: #c084fc; } .fee-treasury { background: #fbbf24; }
+    .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .flow .step { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; flex: 1; min-width: 150px; }
+    .flow .step b { display: block; color: var(--accent2); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 3px; }
+    .flow .arr { color: var(--muted); font-size: 16px; }
+    .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 13px; }
+    .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    button, select, input, textarea { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+    button { cursor: pointer; font-weight: 600; font-size: 12.5px; }
+    button.primary { background: rgba(110,231,183,.14); border-color: var(--accent); color: var(--accent); }
+    button:hover { border-color: var(--line2); }
+    textarea { width: 100%; min-height: 88px; resize: vertical; font-family: var(--mono); font-size: 12px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    .row .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 150px; }
+    .row label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    pre { background: #0a0c11; border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 300px; font-family: var(--mono); font-size: 12px; margin: 10px 0 0; }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+    .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+    .toast { position: fixed; bottom: 18px; right: 18px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; opacity: 0; transform: translateY(8px); transition: all .2s ease; pointer-events: none; z-index: 50; }
+    .toast.show { opacity: 1; transform: none; }
   </style>
 </head>
 <body>
-<header>
-  <div class="brand"><span class="dot"></span> credz.ai <span class="pill">v2.3 · on-chain settlement + TOPLOC oracle + zkTLS + PTU + TEE</span></div>
-  <div class="pill"><span id="conn" class="live">connecting…</span></div>
-</header>
-<main>
-  <section class="hero">
-    <div>
-      <h1>Clearinghouse for AI compute liquidity</h1>
-      <p>Buyers get frontier models at a 70% discount through a draft-and-verify cascade over verifiable enterprise capacity. Every request is metered, audited, and settled on-chain — with prompts sealed to attested enclaves.</p>
+<div class="shell">
+  <aside>
+    <div class="brand"><span class="dot"></span><div>credz.ai<small>compute clearinghouse · v3</small></div></div>
+    <nav id="nav">
+      <a data-view="overview" class="active"><span class="ico">◈</span> Overview</a>
+      <a data-view="cascade"><span class="ico">⇶</span> Cascade &amp; routing</a>
+      <a data-view="supply"><span class="ico">⛁</span> Supply</a>
+      <a data-view="audits"><span class="ico">✓</span> Audits &amp; TEE</a>
+      <a data-view="settlement"><span class="ico">Ξ</span> Settlement &amp; fees</a>
+      <a data-view="protocol"><span class="ico">⚙</span> Protocol</a>
+      <a data-view="playground"><span class="ico">⌘</span> Playground</a>
+    </nav>
+    <div class="spacer"></div>
+    <div class="foot">
+      Authorized capacity only: enterprise PTU, cloud credits, open-weight local. No consumer-web scraping.
     </div>
-    <div class="pill" id="epoch">epoch —</div>
-  </section>
+  </aside>
 
-  <section class="grid" id="kpis"></section>
+  <main>
+    <div class="topbar">
+      <div>
+        <h1 id="view-title">Overview</h1>
+        <div class="sub" id="view-sub">Live snapshot of the clearinghouse</div>
+      </div>
+      <div class="right">
+        <span class="pill" id="epoch-pill">epoch —</span>
+        <span class="pill"><span id="conn" class="live">connecting…</span></span>
+      </div>
+    </div>
 
-  <section class="split">
-    <div class="card">
-      <h2>Cascade (Tier 1 draft → Tier 2 frontier)</h2>
-      <div class="grid" style="grid-template-columns: repeat(3, 1fr); gap: 12px;">
-        <div><div class="kpi" id="tier1">–</div><div class="sub">Tier-1 accepted (draft)</div></div>
-        <div><div class="kpi" id="tier2">–</div><div class="sub">Tier-2 escalated</div></div>
-        <div><div class="kpi" id="escRate">–</div><div class="sub">Escalation rate</div></div>
-      </div>
-      <div style="margin-top:16px;">
-        <div class="sub" style="display:flex;justify-content:space-between;"><span>Acceptance vs escalation</span><span id="acceptLabel">–</span></div>
-        <div class="bar" style="margin-top:6px;"><i id="acceptBar" style="width:0%"></i></div>
-      </div>
-      <div class="sub" style="margin-top:14px;">Thresholds: <code>τ_global = <span id="tauG">-0.22</span></code> <code>τ_margin = <span id="tauM">0.35</span></code> <code>schema valid required</code></div>
-    </div>
-    <div class="card">
-      <h2>Unit economics</h2>
-      <div class="kpi" id="buyerSpend">–</div><div class="sub">Buyer spend (USDC)</div>
-      <div style="margin-top:14px;display:grid;gap:8px;">
-        <div style="display:flex;justify-content:space-between;"><span class="sub">Minters</span><span class="mono" id="ecoMinter">–</span></div>
-        <div style="display:flex;justify-content:space-between;"><span class="sub">Stakers</span><span class="mono" id="ecoStaker">–</span></div>
-        <div style="display:flex;justify-content:space-between;"><span class="sub">Audit reserve</span><span class="mono" id="ecoAudit">–</span></div>
-        <div style="display:flex;justify-content:space-between;"><span class="sub">Treasury</span><span class="mono" id="ecoTreasury">–</span></div>
-      </div>
-      <div class="sub" style="margin-top:12px;">Reference: $100 retail → $30 charge → $17.50 cost → <b class="good">+$12.50 (41.6%)</b></div>
-    </div>
-  </section>
+    <!-- OVERVIEW -->
+    <section class="view active" id="view-overview">
+      <div class="grid" id="kpis"></div>
 
-  <section class="card">
-    <h2>How a request flows</h2>
-    <div class="arch">
-      <div><b>1 · Gateway</b>Buyer authenticates with an EIP-712 spend voucher. Request is compiled natively (messages, tools, JSON schema) with XGrammar constrained decoding.</div>
-      <div><b>2 · Tier-1 draft</b>Open-weight model on PTU/local capacity generates the draft with per-token logprobs. Accepted iff mean semantic logprob ≥ τ_global, min margin ≥ τ_margin, and schema valid.</div>
-      <div><b>3 · Tier-2 escalate</b>Low-confidence drafts go to the frontier model via enterprise cloud credits or the pull-only PTU connector. Streams fail over at the commit boundary.</div>
-      <div><b>4 · Verify &amp; settle</b>Sampled TOPLOC logit audits, TEE-signed receipts, Confidential routing via HPKE to an attested enclave. Earnings settle by Merkle root on L2.</div>
-    </div>
-  </section>
+      <div class="card" style="margin-top:16px">
+        <h2>How a request flows</h2>
+        <div class="arch">
+          <div><b>1 · Gateway</b>Buyer authenticates with an EIP-712 spend voucher. Native compile (messages, tools, JSON schema) with constrained decoding.</div>
+          <div><b>2 · Tier-1 draft</b>Open-weight model on PTU/local capacity drafts with per-token logprobs; accepted iff mean logprob ≥ τ_global, margin ≥ τ_margin, schema valid.</div>
+          <div><b>3 · Tier-2 escalate</b>Low-confidence drafts escalate to the frontier via enterprise cloud credits or the pull-only PTU connector. Commit-boundary failover.</div>
+          <div><b>4 · Verify &amp; settle</b>TOPLOC logit audits, TEE-signed receipts, HPKE-to-enclave confidential routing. 18% fee accrues on-chain; 82% supplier pool settles by Merkle root.</div>
+        </div>
+      </div>
 
-  <section class="split">
-    <div class="card">
-      <h2>TOPLOC logit audits</h2>
-      <div class="grid" style="grid-template-columns: repeat(4,1fr); gap: 10px; margin-bottom: 12px;">
-        <div><div class="kpi" id="tlTotal">–</div><div class="sub">Audits</div></div>
-        <div><div class="kpi good" id="tlPassed">–</div><div class="sub">Passed</div></div>
-        <div><div class="kpi bad" id="tlFailed">–</div><div class="sub">Failed</div></div>
-        <div><div class="kpi" id="tlMaxKl">–</div><div class="sub">Max KL</div></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>Unit economics — where each dollar goes</h2>
+          <div class="grid g3" style="gap:12px">
+            <div><div class="sub">Buyer spend</div><div class="kpi" id="ov-spend">–</div></div>
+            <div><div class="sub">Retail equivalent</div><div class="kpi" id="ov-retail">–</div></div>
+            <div><div class="sub">Buyer savings</div><div class="kpi good" id="ov-savings">–</div></div>
+          </div>
+          <div style="margin-top:18px">
+            <div class="sub" style="margin-bottom:6px">Revenue split of every dollar charged (18% treasury = immutable on-chain protocol fee)</div>
+            <div class="fee-bar">
+              <span class="fee-minter" style="width:50%">Minters 50%</span>
+              <span class="fee-staker" style="width:30%">Stakers 30%</span>
+              <span class="fee-audit" style="width:2%"></span>
+              <span class="fee-treasury" style="width:18%">Treasury 18%</span>
+            </div>
+            <div class="legend" style="margin-top:8px">
+              <span><i style="background:#6ee7b7"></i>Minters 50%</span>
+              <span><i style="background:#60a5fa"></i>Stakers 30%</span>
+              <span><i style="background:#c084fc"></i>Audit reserve 2%</span>
+              <span><i style="background:#fbbf24"></i>Treasury / protocol fee 18%</span>
+            </div>
+          </div>
+          <div class="sub" style="margin-top:14px">Reference: $100 retail → $30 charge → $17.50 cost → <b class="good">+$12.50 (41.6%)</b>. Buyer pays 30% of list (70% discount).</div>
+        </div>
+        <div class="card">
+          <h2>Live economy (micro-USDC ledger)</h2>
+          <dl class="kv">
+            <dt>Buyer spend</dt><dd class="mono" id="ov-e-spend">–</dd>
+            <dt>Minters</dt><dd class="mono" id="ov-e-minter">–</dd>
+            <dt>Stakers</dt><dd class="mono" id="ov-e-staker">–</dd>
+            <dt>Audit reserve</dt><dd class="mono" id="ov-e-audit">–</dd>
+            <dt>Treasury (18%)</dt><dd class="mono" id="ov-e-treasury">–</dd>
+          </dl>
+          <div style="margin-top:14px">
+            <div class="sub" style="display:flex;justify-content:space-between"><span>Cascade acceptance</span><span id="ov-accept-label">–</span></div>
+            <div class="bar" style="margin-top:6px"><i id="ov-accept-bar" style="width:0%"></i></div>
+          </div>
+        </div>
       </div>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Task</th><th>Node</th><th>Profile</th><th>KL</th><th>Result</th></tr></thead>
-          <tbody id="tlRows"><tr><td colspan="5" class="sub">No audits yet — sampling rate is configurable.</td></tr></tbody>
-        </table>
-      </div>
-    </div>
-    <div class="card">
-      <h2>TEE enclave attestations</h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Node</th><th>PCR0</th><th>Module</th></tr></thead>
-          <tbody id="attRows"><tr><td colspan="3" class="sub">No attested nodes connected.</td></tr></tbody>
-        </table>
-      </div>
-      <h2 style="margin-top:18px;">PTU pull-only connectors</h2>
-      <div class="sub" id="ptuStats">No PTU connectors.</div>
-    </div>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2>On-chain settlement (EIP-712 vouchers → Merkle claims → staker bonds)</h2>
-    <div class="grid" style="grid-template-columns: repeat(4,1fr); gap: 10px;">
-      <div><div class="kpi" id="chStatus">–</div><div class="sub">Settlement chain</div></div>
-      <div><div class="kpi" id="chChainId">–</div><div class="sub">Chain id</div></div>
-      <div><div class="kpi mono" id="chClearinghouse" style="font-size:13px">–</div><div class="sub">CredzClearinghouse</div></div>
-      <div><div class="kpi mono" id="chLatestEpoch" style="font-size:13px">–</div><div class="sub">Latest on-chain epoch</div></div>
-    </div>
-    <div class="sub" style="margin-top:10px;">
-      Voucher consumption (<code>settleVouchers</code>) → bonded root proposal (<code>proposeEpoch</code>) → challenge window → <code>finalizeEpoch</code> → supplier <code>claim(epochId, cumulativeEarned, proof)</code>.
-      TOPLOC divergence receipts slash staker bonds via <code>slashWithToplocReceipt</code>; approved enclave images live in <code>EnclaveRegistry</code> (48h timelock).
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>Supply: nodes &amp; sessions</h2>
-    <div class="grid" style="grid-template-columns: 1.2fr 1fr;">
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Node</th><th>Engines</th><th>In-flight</th><th>Status</th></tr></thead>
-          <tbody id="nodeRows"></tbody>
-        </table>
+    <!-- CASCADE -->
+    <section class="view" id="view-cascade">
+      <div class="grid g4" id="cascade-kpis"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>Cascade routing (Tier-1 draft → Tier-2 frontier)</h2>
+          <div class="sub">Thresholds: <code>τ_global = <span id="c-tauG">-0.22</span></code> <code>τ_margin = <span id="c-tauM">0.35</span></code> <code>schema valid required</code> <code>TOPLOC audit rate <span id="c-auditrate">0.5%</span></code></div>
+          <div style="margin-top:14px">
+            <div class="sub" style="display:flex;justify-content:space-between"><span>Accepted at Tier 1 vs escalated</span><span id="c-accept-label">–</span></div>
+            <div class="bar" style="margin-top:6px"><i id="c-accept-bar" style="width:0%"></i></div>
+          </div>
+          <div style="margin-top:16px" class="scroll">
+            <table>
+              <thead><tr><th>Task</th><th>Model</th><th>Engine</th><th>Tier</th><th>Draft</th><th>Confidence</th><th>Latency</th></tr></thead>
+              <tbody id="cascade-rows"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Recent tasks</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Task</th><th>Model</th><th>Status</th><th>Tokens</th></tr></thead>
+              <tbody id="task-rows"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Session</th><th>Provider</th><th>Status</th><th>Models</th></tr></thead>
-          <tbody id="sessRows"></tbody>
-        </table>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2>Recent tasks</h2>
-    <div class="scroll">
-      <table>
-        <thead><tr><th>Task</th><th>Model</th><th>Engine</th><th>Tier</th><th>Tokens</th><th>Latency</th><th>Status</th></tr></thead>
-        <tbody id="taskRows"></tbody>
-      </table>
-    </div>
-  </section>
-</main>
-<footer>
-  credz.ai V2.3 — full-blueprint compliant capacity clearinghouse: on-chain EIP-712 settlement, Merkle claims, staker bonds, TOPLOC oracle audits, synchronous zkTLS proofs, PTU pull connector, attested enclaves. No consumer-web scraping: capacity is authorized enterprise PTU, cloud credits, and open-weight local inference.
-  Data refreshes every 3s from <code>/v1/dashboard</code>.
-</footer>
+    <!-- SUPPLY -->
+    <section class="view" id="view-supply">
+      <div class="grid g4" id="supply-kpis"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>Nodes</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Node</th><th>Engines</th><th>Models</th><th>In-flight</th><th>Status</th></tr></thead>
+              <tbody id="node-rows"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Sessions (quota-bound supply)</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Session</th><th>Provider</th><th>Status</th><th>Models</th></tr></thead>
+              <tbody id="sess-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h2>PTU pull-only connectors</h2>
+        <div id="ptu-connectors" class="sub">No PTU connectors.</div>
+        <div class="sub" style="margin-top:8px">Enterprise PTU keys never leave the VPC: the in-VPC sidecar / browser extension long-polls <code>/v1/internal/ptu/poll</code> and posts results to <code>/v1/internal/ptu/complete</code>.</div>
+      </div>
+    </section>
+
+    <!-- AUDITS -->
+    <section class="view" id="view-audits">
+      <div class="grid g4" id="audit-kpis"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>TOPLOC logit audits</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Task</th><th>Node</th><th>Profile</th><th>KL</th><th>Result</th></tr></thead>
+              <tbody id="toploc-rows"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>TEE enclave attestations</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Node</th><th>PCR0</th><th>Module</th></tr></thead>
+              <tbody id="att-rows"></tbody>
+            </table>
+          </div>
+          <h2 style="margin-top:18px">Canaries</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Canary</th><th>Category</th><th>Result</th></tr></thead>
+              <tbody id="canary-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h2>Coroner probes &amp; nullifiers</h2>
+        <div class="split">
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Probe</th><th>Session</th><th>Verdict</th><th>Reason</th></tr></thead>
+              <tbody id="coroner-rows"></tbody>
+            </table>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Nullifier</th><th>Provider</th><th>Burned</th></tr></thead>
+              <tbody id="nullifier-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETTLEMENT -->
+    <section class="view" id="view-settlement">
+      <div class="grid g4" id="chain-kpis"></div>
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>On-chain protocol fee escrow (V3)</h2>
+          <div class="fee-bar" style="height:30px">
+            <span class="fee-staker" style="width:82%; background:#60a5fa">82% supplier claim pool</span>
+            <span class="fee-treasury" style="width:18%">18% fee</span>
+          </div>
+          <dl class="kv" style="margin-top:14px">
+            <dt>Protocol fee rate</dt><dd><code id="fee-bps">—</code></dd>
+            <dt>Fee accrued (on-chain)</dt><dd class="mono" id="fee-accrued">—</dd>
+            <dt>Fee withdrawn by treasury</dt><dd class="mono" id="fee-withdrawn">—</dd>
+            <dt>Pending fee (withdrawable)</dt><dd class="mono" id="fee-pending">—</dd>
+            <dt>Supplier pool funded</dt><dd class="mono" id="fee-pool">—</dd>
+            <dt>Treasury address</dt><dd class="mono" id="fee-treasury">—</dd>
+          </dl>
+          <div class="sub" style="margin-top:10px">The 18% fee is an immutable compile-time constant (<code>PROTOCOL_FEE_BPS = 1800</code>); no admin can change the take rate. It accrues at voucher consumption and only the treasury can withdraw it via <code>withdrawProtocolFees</code>.</div>
+        </div>
+        <div class="card">
+          <h2>Settlement pipeline</h2>
+          <div class="flow" style="flex-direction:column;align-items:stretch">
+            <div class="step"><b>1 · Consume vouchers</b><code>settleVouchersWithAmounts</code> debits the metered cumulative spend (≤ signed cap), splits 18% fee / 82% pool.</div>
+            <div class="step"><b>2 · Propose root</b><code>proposeEpoch</code> posts the bonded supplier Merkle root (supplier-payable leaves only; treasury excluded).</div>
+            <div class="step"><b>3 · Challenge window</b>Optimistic window; <code>challengeEpoch</code> voids + forfeits the bond.</div>
+            <div class="step"><b>4 · Finalize &amp; claim</b><code>finalizeEpoch</code> → supplier <code>claim(epochId, cumulativeEarned, proof)</code>, capped by the 82% pool.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <h2>Epochs</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Epoch</th><th>Leaves</th><th>Total</th><th>Fee</th><th>Pool</th><th>Root</th><th>Tx</th></tr></thead>
+              <tbody id="epoch-rows"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Ledger (double-entry micro-USDC)</h2>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Role</th><th>Kind</th><th>Wallet</th><th>Amount</th></tr></thead>
+              <tbody id="ledger-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROTOCOL -->
+    <section class="view" id="view-protocol">
+      <div class="grid g2">
+        <div class="card">
+          <h2>Compliance boundary</h2>
+          <p class="sub">credz.ai trades only capacity its owner is authorized to resell:</p>
+          <ul class="sub" style="line-height:1.7">
+            <li><b>Enterprise PTU</b> headroom via the pull-only connector (key stays in the VPC).</li>
+            <li><b>Enterprise cloud credits</b> (Bedrock / Azure OpenAI / Vertex) via a sub-key scoped to <code>chat.completions</code>.</li>
+            <li><b>Open-weight models</b> on GPUs the operator owns or leases.</li>
+          </ul>
+          <p class="sub">Out of scope and unsupported: consumer subscription seats, browser automation, cookie reuse, IDE-header spoofing, residential-proxy rotation, anti-bot evasion.</p>
+        </div>
+        <div class="card">
+          <h2>Trust &amp; verification stack</h2>
+          <table>
+            <tbody class="sub">
+              <tr><td><b class="info">TOPLOC</b></td><td>top-8 logprobs at Fiat-Shamir checkpoint indices <code>HMAC_SHA256(taskId, prompt‖Y)</code>; KL &lt; 1e-3 honest, &gt; 0.5 swapped; 0.5% audit.</td></tr>
+              <tr><td><b class="info">TEE attestation</b></td><td>Nitro COSE_Sign1 ES384, pinned root, PCR0 pin, nonce + <code>user_data</code> HPKE key binding; 48h-timelocked <code>EnclaveRegistry</code>.</td></tr>
+              <tr><td><b class="info">Execution receipts</b></td><td>Enclave-signed status/token/digest receipts — no TOCTOU, no node-controlled evidence.</td></tr>
+              <tr><td><b class="info">zkTLS notary</b></td><td>Session registration carries a notarized transcript statement (Merkle-proofed notary log).</td></tr>
+              <tr><td><b class="info">Nullifiers</b></td><td><code>Hash(provider, account, salt)</code> — one session per provider account; burned on slash.</td></tr>
+              <tr><td><b class="info">Staker bond</b></td><td>$25 USDC + rolling 7-day yield escrow; TOPLOC divergence seizes bond + escrow.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h2>What is (and isn't) guaranteed</h2>
+        <div class="grid g2">
+          <div class="sub"><b class="good">Guaranteed by software:</b> voucher-authenticated metering, exact 18/82 on-chain fee conservation, Merkle-proof supplier claims, slash-on-divergence, registry-gated enclave measurements, encrypted credentials at rest.</div>
+          <div class="sub"><b class="warn">Not guaranteed:</b> reproducible-build provenance of the enclave image (PCR0 pin is the anchor), GPU attestation, upstream provider retention (pair with ZDR agreements), physical/side-channel attacks.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PLAYGROUND -->
+    <section class="view" id="view-playground">
+      <div class="card">
+        <h2>Chat playground</h2>
+        <div class="row">
+          <div class="field"><label>Model</label><select id="pg-model"></select></div>
+          <div class="field"><label>Buyer address (x-credz-buyer)</label><input id="pg-buyer" placeholder="0x…" autocomplete="off" /></div>
+          <div class="field"><label>Voucher header (x-credz-voucher)</label><input id="pg-voucher" placeholder="auto on devnet" autocomplete="off" /></div>
+        </div>
+        <div style="margin-top:10px" class="field">
+          <label class="sub" for="pg-prompt">Prompt</label>
+          <textarea id="pg-prompt">Explain credz.ai in one sentence.</textarea>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button id="pg-send" class="primary">Send /v1/chat/completions</button>
+          <button id="pg-clear">Clear</button>
+          <span class="sub" id="pg-status"></span>
+        </div>
+        <pre id="pg-out">No response yet.</pre>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <h2>Endpoints</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead>
+            <tbody class="sub">
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/health</td><td>Liveness</td></tr>
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/models</td><td>Models + buyer pricing</td></tr>
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/dashboard</td><td>Full live snapshot (this app)</td></tr>
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/chain/fees</td><td>18% fee escrow + 82% supplier pool</td></tr>
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/settlements/:epoch</td><td>Epoch leaves + proofs + fee snapshot</td></tr>
+              <tr><td><span class="badge info">GET</span></td><td class="mono">/v1/toploc/audits</td><td>TOPLOC audit records</td></tr>
+              <tr><td><span class="badge ok">POST</span></td><td class="mono">/v1/chat/completions</td><td>OpenAI-compatible chat (voucher header)</td></tr>
+              <tr><td><span class="badge ok">POST</span></td><td class="mono">/v1/internal/ptu/poll</td><td>Pull-only PTU lease poll</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
-const fmtUsd = (s) => { const n = Number(s); return Number.isFinite(n) ? '$' + n.toFixed(4) : (s ?? '–'); };
-const short = (s, n = 10) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n) + '…' : s) : '–');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const short = (s, n = 12) => (typeof s === 'string' ? (s.length > n ? s.slice(0, n) + '…' : s) : '—');
+const fmtUsd = (s) => { const n = Number(s); return Number.isFinite(n) ? '$' + n.toFixed(4) : '–'; };
+const fmtMicro = (s) => { if (s == null) return '–'; const n = Number(s) / 1e6; return Number.isFinite(n) ? '$' + n.toFixed(4) : String(s); };
+const fmtTime = (ms) => { if (!ms) return '–'; const d = new Date(Number(ms)); return d.toLocaleTimeString(); };
+const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`;
+const kpi = (label, value, sub, cls = '') => `<div class="card"><div class="sub">${esc(label)}</div><div class="kpi ${cls}">${value}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
 
-function kpi(label, value, sub, cls = '') {
-  return `<div class="card"><div class="sub">${esc(label)}</div><div class="kpi ${cls}">${value}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
+const VIEW_META = {
+  overview: ['Overview', 'Live snapshot of the clearinghouse'],
+  cascade: ['Cascade & routing', 'Draft-and-verify: Tier-1 open-weight draft, Tier-2 frontier escalation'],
+  supply: ['Supply', 'Nodes, quota sessions, and pull-only PTU connectors'],
+  audits: ['Audits & TEE', 'TOPLOC logit audits, enclave attestations, canaries, coroner probes'],
+  settlement: ['Settlement & fees', 'EIP-712 vouchers → 18% fee escrow / 82% supplier pool → Merkle claims'],
+  protocol: ['Protocol', 'Compliance boundary, trust model, and guarantees'],
+  playground: ['Playground', 'Send a live chat completion through the router'],
+};
+
+let activeView = 'overview';
+let lastDash = null;
+
+function setView(view) {
+  if (!VIEW_META[view]) view = 'overview';
+  activeView = view;
+  location.hash = view;
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
+  document.querySelectorAll('section.view').forEach((s) => s.classList.toggle('active', s.id === `view-${view}`));
+  $('view-title').textContent = VIEW_META[view][0];
+  $('view-sub').textContent = VIEW_META[view][1];
+  if (lastDash) render(lastDash);
+  if (view === 'settlement') void refreshFees();
+}
+
+document.querySelectorAll('#nav a').forEach((a) => a.addEventListener('click', () => setView(a.dataset.view)));
+window.addEventListener('hashchange', () => setView(location.hash.slice(1) || 'overview'));
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function render(d) {
+  const v2 = d.v2 ?? {};
+  const cascade = v2.cascade ?? { counts: { tier1: 0, tier2: 0, direct: 0 }, escalationRate: 0, thresholds: {} };
+  const toploc = v2.toploc ?? { total: 0, passed: 0, failed: 0, max_kl: null };
+  const st = d.stats ?? {};
+  const nodes = d.nodes ?? [];
+  const sessions = d.sessions ?? [];
+  const online = nodes.filter((n) => n.online).length;
+  const tier1 = cascade.counts?.tier1 ?? 0;
+  const tier2 = cascade.counts?.tier2 ?? 0;
+  const cascadeTotal = tier1 + tier2;
+  const acceptPct = cascadeTotal ? (tier1 / cascadeTotal) * 100 : 0;
+  const escRate = cascade.escalationRate ?? 0;
+
+  // ---------- OVERVIEW ----------
+  $('kpis').innerHTML = [
+    kpi('Nodes online', `${online}<small> / ${nodes.length}</small>`, `${st.nodes?.connected ?? online} connected now`),
+    kpi('Active sessions', `${st.sessions?.active ?? 0}<small> / ${st.sessions?.total ?? 0}</small>`, 'quota sessions registered'),
+    kpi('Tasks', `${st.tasks ?? 0}`, `${st.canaries?.passed ?? 0}/${st.canaries?.total ?? 0} canaries passed`),
+    kpi('Escalation rate', `${(escRate * 100).toFixed(1)}%`, 'gate ≤ 18%', escRate <= 0.18 ? 'good' : 'warn'),
+    kpi('TOPLOC audits', `${toploc.passed ?? 0}<small> / ${toploc.total ?? 0} passed</small>`, toploc.failed ? `${toploc.failed} failed` : 'no failures', toploc.failed ? 'bad' : 'good'),
+    kpi('Attested enclaves', `${(v2.attestations ?? []).length}`, 'Nitro/TDX verified'),
+  ].join('');
+
+  const eco = d.economy ?? {};
+  $('ov-spend').textContent = fmtUsd(eco.buyer_spend_usdc);
+  const statsSettlement = (st.settlement ?? {});
+  $('ov-retail').textContent = statsSettlement.totalRetailMicro ? fmtMicro(statsSettlement.totalRetailMicro) : '–';
+  $('ov-savings').textContent = statsSettlement.totalSavingsMicro ? fmtMicro(statsSettlement.totalSavingsMicro) : '–';
+  $('ov-e-spend').textContent = fmtUsd(eco.buyer_spend_usdc);
+  $('ov-e-minter').textContent = fmtUsd(eco.minter_usdc);
+  $('ov-e-staker').textContent = fmtUsd(eco.staker_usdc);
+  $('ov-e-audit').textContent = fmtUsd(eco.audit_usdc);
+  $('ov-e-treasury').textContent = fmtUsd(eco.treasury_usdc);
+  $('ov-accept-bar').style.width = acceptPct.toFixed(1) + '%';
+  $('ov-accept-label').textContent = cascadeTotal ? `${acceptPct.toFixed(1)}% accepted at Tier 1 (${cascadeTotal} requests)` : 'no cascade traffic yet';
+
+  // ---------- CASCADE ----------
+  $('cascade-kpis').innerHTML = [
+    kpi('Tier-1 accepted', `${tier1}`, 'draft accepted by confidence gate'),
+    kpi('Tier-2 escalated', `${tier2}`, 'low-confidence drafts sent to frontier'),
+    kpi('Direct', `${cascade.counts?.direct ?? 0}`, 'served without cascade'),
+    kpi('Escalation rate', `${(escRate * 100).toFixed(1)}%`, 'gate ≤ 18%', escRate <= 0.18 ? 'good' : 'warn'),
+  ].join('');
+  $('c-tauG').textContent = cascade.thresholds?.tauGlobal ?? -0.22;
+  $('c-tauM').textContent = cascade.thresholds?.tauMargin ?? 0.35;
+  $('c-auditrate').textContent = `${((cascade.thresholds?.toplocAuditRate ?? 0.005) * 100).toFixed(1)}%`;
+  $('c-accept-bar').style.width = acceptPct.toFixed(1) + '%';
+  $('c-accept-label').textContent = cascadeTotal ? `${acceptPct.toFixed(1)}% Tier-1 (${cascadeTotal} requests)` : 'no cascade traffic yet';
+
+  const tasks = d.recent_tasks ?? [];
+  const chatTasks = tasks.filter((t) => !t.is_canary);
+  $('cascade-rows').innerHTML = chatTasks.length
+    ? chatTasks.slice(0, 25).map((t) => `<tr>
+        <td class="mono">${esc(short(t.id, 14))}</td><td>${esc(t.model)}</td><td>${esc(t.engine ?? '–')}</td>
+        <td>${t.route_tier ? badge(t.route_tier + (t.escalated ? ' ↑' : ''), t.route_tier === 'tier2' ? 'warn' : 'info') : '–'}</td>
+        <td class="mono">${esc(t.draft_model ?? '–')}</td>
+        <td class="mono">${t.cascade_confidence != null ? Number(t.cascade_confidence).toFixed(3) : '–'}</td>
+        <td class="mono">${t.total_ms != null ? t.total_ms + 'ms' : '–'}</td></tr>`).join('')
+    : '<tr><td colspan="7" class="empty">No cascade traffic yet.</td></tr>';
+  $('task-rows').innerHTML = tasks.length
+    ? tasks.slice(0, 25).map((t) => `<tr><td class="mono">${esc(short(t.id, 14))}</td><td>${esc(t.model)}</td><td>${badge(t.status, t.status === 'completed' ? 'ok' : t.status === 'failed' ? 'no' : '')}</td><td class="mono">${t.input_tokens ?? 0}/${t.output_tokens ?? 0}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">No tasks yet.</td></tr>';
+
+  // ---------- SUPPLY ----------
+  $('supply-kpis').innerHTML = [
+    kpi('Nodes total', `${nodes.length}`, `${online} online`),
+    kpi('Attested nodes', `${(v2.attestations ?? []).length}`, 'verified enclave measurements'),
+    kpi('Slashed nodes', `${st.slashedNodes ?? 0}`, 'failed canary/TOPLOC', (st.slashedNodes ?? 0) > 0 ? 'bad' : ''),
+    kpi('PTU leases', `${v2.ptu?.completed ?? 0}<small> / ${(v2.ptu?.queued ?? 0) + (v2.ptu?.leased ?? 0) + (v2.ptu?.completed ?? 0) + (v2.ptu?.preempted ?? 0)}</small>`, `${v2.ptu?.preempted ?? 0} preempted`),
+  ].join('');
+  $('node-rows').innerHTML = nodes.length
+    ? nodes.map((n) => `<tr>
+        <td class="mono">${esc(short(n.id, 16))}</td>
+        <td>${(n.engines ?? []).map((e) => badge(e)).join(' ')}</td>
+        <td class="mono">${esc((n.models ?? []).join(', ').slice(0, 36))}</td>
+        <td>${n.inFlight ?? 0}</td>
+        <td>${badge(n.online ? 'online' : 'offline', n.online ? 'ok' : '')}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="empty">No nodes.</td></tr>';
+  $('sess-rows').innerHTML = sessions.length
+    ? sessions.slice(0, 25).map((s) => `<tr>
+        <td class="mono">${esc(short(s.id, 14))}</td><td>${esc(s.provider)}</td>
+        <td>${badge(s.effective_status, s.effective_status === 'ACTIVE' ? 'ok' : 'warn')}</td>
+        <td class="mono">${esc((s.models ?? []).join(', ').slice(0, 36))}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">No sessions.</td></tr>';
+  const ptu = v2.ptu ?? {};
+  const conns = ptu.connectors ?? [];
+  $('ptu-connectors').innerHTML = conns.length
+    ? conns.map((c) => `<div class="card flat" style="margin-bottom:8px"><code>${esc(short(c.nodeId, 16))}</code> · util ${(Number(c.utilization ?? 0) * 100).toFixed(0)}% · in-flight ${c.inFlight}/${c.maxConcurrent} · last poll ${fmtTime(c.lastPollAt)}</div>`).join('')
+    : `<span class="sub">No PTU connectors. Leases: ${ptu.queued ?? 0} queued, ${ptu.leased ?? 0} leased, ${ptu.completed ?? 0} completed, ${ptu.preempted ?? 0} preempted.</span>`;
+
+  // ---------- AUDITS ----------
+  $('audit-kpis').innerHTML = [
+    kpi('TOPLOC audits', `${toploc.total ?? 0}`, `${toploc.passed ?? 0} passed / ${toploc.failed ?? 0} failed`),
+    kpi('Max KL', toploc.max_kl != null ? Number(toploc.max_kl).toFixed(4) : '–', 'threshold 0.05'),
+    kpi('Canaries', `${st.canaries?.passed ?? 0}<small> / ${st.canaries?.total ?? 0}</small>`, `${st.canaries?.failed ?? 0} failed`),
+    kpi('Coroner probes', `${st.coroner?.total ?? 0}`, `${st.coroner?.banned ?? 0} banned · ${st.coroner?.rateLimit ?? 0} rate-limited`),
+  ].join('');
+
+  const atts = v2.attestations ?? [];
+  $('att-rows').innerHTML = atts.length
+    ? atts.map((a) => `<tr><td class="mono">${esc(short(a.nodeId, 14))}</td><td class="mono">${esc(short(a.pcrs?.['0'] ?? '–', 14))}</td><td>${esc(a.moduleId)}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="empty">No attested nodes connected.</td></tr>';
+
+  const canaries = d.recent_canaries ?? [];
+  $('canary-rows').innerHTML = canaries.length
+    ? canaries.slice(0, 15).map((c) => `<tr><td class="mono">${esc(short(c.id, 14))}</td><td>${esc(c.category ?? '–')}</td><td>${badge(c.passed ? 'pass' : 'fail', c.passed ? 'ok' : 'no')}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="empty">No canaries yet.</td></tr>';
+
+  // ---------- SETTLEMENT (chain block from dashboard) ----------
+  const ch = v2.chain ?? {};
+  $('chain-kpis').innerHTML = [
+    kpi('Settlement chain', ch.on_chain ? 'live' : (ch.configured ? 'configured' : 'off-chain'), ch.on_chain ? 'on-chain settlement active' : 'local ledger only', ch.on_chain ? 'good' : ''),
+    kpi('Chain id', `${ch.chain_id ?? '–'}`, 'Base L2 in production'),
+    kpi('Clearinghouse', `<span class="mono" style="font-size:13px">${esc(ch.clearinghouse ? short(ch.clearinghouse, 18) : '–')}</span>`, 'CredzClearinghouse'),
+    kpi('Latest epoch', ch.latest_onchain_settlement ? `#${ch.latest_onchain_settlement.epoch_id}` : '—', ch.latest_onchain_settlement ? short(ch.latest_onchain_settlement.tx_hash ?? '', 16) : 'no on-chain settlement yet'),
+  ].join('');
+  const settles = d.settlements ?? [];
+  $('epoch-rows').innerHTML = settles.length
+    ? settles.map((s) => `<tr>
+        <td class="mono">#${s.epoch_id}</td><td>${s.tree_size}</td>
+        <td class="mono">${fmtMicro(s.total_amount_micro)}</td>
+        <td class="mono">${s.protocol_fee_micro != null ? fmtMicro(s.protocol_fee_micro) : '–'}</td>
+        <td class="mono">${s.supplier_pool_micro != null ? fmtMicro(s.supplier_pool_micro) : '–'}</td>
+        <td class="mono">${esc(short(s.merkle_root, 12))}</td>
+        <td class="mono">${s.tx_hash ? esc(short(s.tx_hash, 12)) : '–'}</td></tr>`).join('')
+    : '<tr><td colspan="7" class="empty">No settlements yet.</td></tr>';
+
+  const ledger = d.ledger ?? [];
+  $('ledger-rows').innerHTML = ledger.length
+    ? ledger.slice(0, 30).map((l) => `<tr>
+        <td>${badge(l.role, l.role === 'treasury' ? 'warn' : l.role === 'staker' ? 'info' : '')}</td>
+        <td>${esc(l.kind)}</td><td class="mono">${esc(short(l.wallet, 14))}</td>
+        <td class="mono">${(Number(l.amount_micro) / 1e6).toFixed(6)}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="empty">No ledger entries yet.</td></tr>';
+
+  // models for playground
+  const modelSel = $('pg-model');
+  if (modelSel && modelSel.options.length === 0) {
+    const models = d.models ?? null;
+    void models;
+  }
+}
+
+async function refreshMore() {
+  try {
+    const [audits, coroners, nullifiers] = await Promise.all([
+      fetch('/v1/toploc/audits?limit=30').then((r) => r.json()).catch(() => ({ data: [] })),
+      fetch('/v1/coroners').then((r) => r.json()).catch(() => ({ data: [] })),
+      fetch('/v1/nullifiers').then((r) => r.json()).catch(() => ({ data: [] })),
+    ]);
+    const aRows = audits.data ?? [];
+    $('toploc-rows').innerHTML = aRows.length
+      ? aRows.map((a) => `<tr>
+          <td class="mono">${esc(short(a.task_id, 16))}</td><td class="mono">${esc(short(a.node_id, 14))}</td>
+          <td class="mono">${esc(short(a.profile_id ?? '–', 12))}</td>
+          <td class="mono">${a.max_kl != null ? Number(a.max_kl).toFixed(4) : '–'}</td>
+          <td>${badge(a.passed ? 'pass' : 'fail', a.passed ? 'ok' : 'no')}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="empty">No audits yet — sampling rate is configurable.</td></tr>';
+    const cRows = coroners.data ?? [];
+    $('coroner-rows').innerHTML = cRows.length
+      ? cRows.slice(0, 20).map((c) => `<tr><td class="mono">${esc(short(c.id, 14))}</td><td class="mono">${esc(short(c.session_id ?? '–', 14))}</td><td>${badge(c.verdict ?? '–', c.verdict === 'BANNED' ? 'no' : c.verdict === 'ALIVE' ? 'ok' : 'warn')}</td><td>${esc(c.reason ?? '')}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No coroner probes.</td></tr>';
+    const nRows = nullifiers.data ?? [];
+    $('nullifier-rows').innerHTML = nRows.length
+      ? nRows.slice(0, 20).map((n) => `<tr><td class="mono">${esc(short(n.nullifier ?? n.id ?? '–', 16))}</td><td>${esc(n.provider ?? '–')}</td><td>${badge(n.burned ? 'burned' : 'active', n.burned ? 'no' : 'ok')}</td></tr>`).join('')
+      : '<tr><td colspan="3" class="empty">No nullifiers.</td></tr>';
+  } catch { /* ignore */ }
+}
+
+let feesData = null;
+async function refreshFees() {
+  try {
+    feesData = await fetch('/v1/chain/fees').then((r) => r.json());
+    const f = feesData;
+    $('fee-bps').textContent = `${f.fee_bps ?? 18} bps (${(Number(f.fee_bps ?? 1800) / 100).toFixed(0)}%)` + (f.on_chain ? ' · on-chain' : ' · off-chain mirror');
+    $('fee-accrued').textContent = f.total_protocol_fees_accrued_micro != null ? fmtMicro(f.total_protocol_fees_accrued_micro) : (f.offchain ? fmtMicro(f.offchain.protocol_fee_earnings_micro) : '–');
+    $('fee-withdrawn').textContent = f.total_protocol_fees_withdrawn_micro != null ? fmtMicro(f.total_protocol_fees_withdrawn_micro) : '–';
+    $('fee-pending').textContent = f.pending_protocol_fees_micro != null ? fmtMicro(f.pending_protocol_fees_micro) : (f.offchain ? fmtMicro(f.offchain.protocol_fee_earnings_micro) : '–');
+    $('fee-pool').textContent = f.total_supplier_pool_funded_micro != null ? fmtMicro(f.total_supplier_pool_funded_micro) : '–';
+    $('fee-treasury').textContent = f.treasury ? short(f.treasury, 22) : '–';
+  } catch { /* ignore */ }
 }
 
 async function refresh() {
   try {
     const d = await fetch('/v1/dashboard').then((r) => r.json());
+    lastDash = d;
     $('conn').textContent = 'live';
-    $('epoch').textContent = 'epoch ' + d.epoch_id;
-    const v2 = d.v2 ?? {};
-    const cascade = v2.cascade ?? { counts: { tier1: 0, tier2: 0 }, escalationRate: 0, thresholds: {} };
-    const toploc = v2.toploc ?? { total: 0, passed: 0, failed: 0, max_kl: null };
-    const st = d.stats ?? {};
-    const nodes = d.nodes ?? [];
-    const sessions = d.sessions ?? [];
-    const online = nodes.filter((n) => n.online).length;
-
-    $('kpis').innerHTML = [
-      kpi('Nodes online', `${online}<small> / ${nodes.length}</small>`, `${st.nodes?.connected ?? online} connected now`),
-      kpi('Active sessions', `${st.sessions?.active ?? 0}<small> / ${st.sessions?.total ?? 0}</small>`, 'quota sessions registered'),
-      kpi('Escalation rate', `${((cascade.escalationRate ?? 0) * 100).toFixed(1)}%`, 'gate ≤ 18%', (cascade.escalationRate ?? 0) <= 0.18 ? 'good' : 'warn'),
-      kpi('TOPLOC audits', `${toploc.passed ?? 0}<small> / ${toploc.total ?? 0} passed</small>`, toploc.failed ? `${toploc.failed} failed` : 'no failures', toploc.failed ? 'bad' : 'good'),
-      kpi('Attested enclaves', `${(v2.attestations ?? []).length}`, 'Nitro/TDX verified'),
-      kpi('Buyer spend', fmtUsd(d.economy?.buyer_spend_usdc), 'micro-USDC ledger → USDC'),
-    ].join('');
-
-    $('tier1').textContent = cascade.counts?.tier1 ?? 0;
-    $('tier2').textContent = cascade.counts?.tier2 ?? 0;
-    $('escRate').textContent = `${((cascade.escalationRate ?? 0) * 100).toFixed(1)}%`;
-    const total = (cascade.counts?.tier1 ?? 0) + (cascade.counts?.tier2 ?? 0);
-    const accept = total ? (cascade.counts.tier1 / total) * 100 : 0;
-    $('acceptBar').style.width = accept.toFixed(1) + '%';
-    $('acceptLabel').textContent = total ? `${accept.toFixed(1)}% accepted at Tier 1 (${total} requests)` : 'no cascade traffic yet';
-    $('tauG').textContent = cascade.thresholds?.tauGlobal ?? -0.22;
-    $('tauM').textContent = cascade.thresholds?.tauMargin ?? 0.35;
-
-    $('buyerSpend').textContent = fmtUsd(d.economy?.buyer_spend_usdc);
-    $('ecoMinter').textContent = fmtUsd(d.economy?.minter_usdc);
-    $('ecoStaker').textContent = fmtUsd(d.economy?.staker_usdc);
-    $('ecoAudit').textContent = fmtUsd(d.economy?.audit_usdc);
-    $('ecoTreasury').textContent = fmtUsd(d.economy?.treasury_usdc);
-
-    $('tlTotal').textContent = toploc.total ?? 0;
-    $('tlPassed').textContent = toploc.passed ?? 0;
-    $('tlFailed').textContent = toploc.failed ?? 0;
-    $('tlMaxKl').textContent = toploc.max_kl != null ? Number(toploc.max_kl).toFixed(4) : '–';
-
-    const audits = await fetch('/v1/toploc/audits?limit=20').then((r) => r.json()).catch(() => ({ data: [] }));
-    if ((audits.data ?? []).length) {
-      $('tlRows').innerHTML = audits.data.map((a) => `<tr>
-        <td class="mono">${esc(short(a.task_id, 16))}</td>
-        <td class="mono">${esc(short(a.node_id, 14))}</td>
-        <td class="mono">${esc(short(a.profile_id ?? '–', 12))}</td>
-        <td class="mono">${a.max_kl != null ? Number(a.max_kl).toFixed(4) : '–'}</td>
-        <td><span class="badge ${a.passed ? 'ok' : 'no'}">${a.passed ? 'pass' : 'fail'}</span></td></tr>`).join('');
-    }
-
-    const atts = v2.attestations ?? [];
-    if (atts.length) {
-      $('attRows').innerHTML = atts.map((a) => `<tr>
-        <td class="mono">${esc(short(a.nodeId, 14))}</td>
-        <td class="mono">${esc(short(a.pcrs?.['0'] ?? '–', 14))}</td>
-        <td>${esc(a.moduleId)}</td></tr>`).join('');
-    } else {
-      $('attRows').innerHTML = '<tr><td colspan="3" class="sub">No attested nodes connected.</td></tr>';
-    }
-
-    const ch = v2.chain ?? {};
-    $('chStatus').textContent = ch.on_chain ? 'live' : (ch.configured ? 'configured' : 'off-chain');
-    $('chChainId').textContent = ch.chain_id ?? '–';
-    $('chClearinghouse').textContent = ch.clearinghouse ? short(ch.clearinghouse, 18) : '–';
-    $('chLatestEpoch').textContent = ch.latest_onchain_settlement ? `#${ch.latest_onchain_settlement.epoch_id} · ${short(ch.latest_onchain_settlement.tx_hash ?? '', 12)}` : 'none yet';
-
-    const ptu = v2.ptu ?? {};
-    const conns = ptu.connectors ?? [];
-    $('ptuStats').innerHTML = conns.length
-      ? conns.map((c) => `<code>${esc(short(c.nodeId, 14))}</code> util ${(c.utilization * 100).toFixed(0)}% · in-flight ${c.inFlight}/${c.maxConcurrent}`).join('<br/>')
-      : `<span class="sub">No PTU connectors. Leases: ${ptu.queued ?? 0} queued, ${ptu.leased ?? 0} leased, ${ptu.completed ?? 0} completed, ${ptu.preempted ?? 0} preempted.</span>`;
-
-    $('nodeRows').innerHTML = nodes.length
-      ? nodes.map((n) => `<tr><td class="mono">${esc(short(n.id, 16))}</td><td>${(n.engines ?? []).map((e) => `<span class="badge">${esc(e)}</span>`).join(' ')}</td><td>${n.inFlight ?? 0}</td><td><span class="badge ${n.online ? 'ok' : ''}">${n.online ? 'online' : 'offline'}</span></td></tr>`).join('')
-      : '<tr><td colspan="4" class="sub">No nodes.</td></tr>';
-
-    $('sessRows').innerHTML = sessions.length
-      ? sessions.slice(0, 20).map((s) => `<tr><td class="mono">${esc(short(s.id, 16))}</td><td>${esc(s.provider)}</td><td><span class="badge ${s.effective_status === 'ACTIVE' ? 'ok' : ''}">${esc(s.effective_status)}</span></td><td class="mono">${esc((s.models ?? []).join(', ').slice(0, 40))}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="sub">No sessions.</td></tr>';
-
-    const tasks = d.recent_tasks ?? [];
-    $('taskRows').innerHTML = tasks.length
-      ? tasks.map((t) => `<tr>
-          <td class="mono">${esc(short(t.id, 16))}</td><td>${esc(t.model)}</td><td>${esc(t.engine ?? '–')}</td>
-          <td>${t.is_canary ? '<span class="badge">canary</span>' : (t.route_tier ? `<span class="badge">${esc(t.route_tier)}${t.escalated ? ' ↑' : ''}</span>` : '–')}</td>
-          <td class="mono">${t.input_tokens ?? 0}/${t.output_tokens ?? 0}</td>
-          <td class="mono">${t.total_ms != null ? t.total_ms + 'ms' : '–'}</td>
-          <td><span class="badge ${t.status === 'completed' ? 'ok' : (t.status === 'failed' ? 'no' : '')}">${esc(t.status)}</span></td></tr>`).join('')
-      : '<tr><td colspan="7" class="sub">No tasks yet.</td></tr>';
+    $('conn').classList.remove('off');
+    $('epoch-pill').textContent = 'epoch ' + d.epoch_id;
+    render(d);
+    void refreshMore();
+    if (activeView === 'settlement') void refreshFees();
   } catch (err) {
     $('conn').textContent = 'offline';
-    $('conn').style.color = 'var(--bad)';
+    $('conn').classList.add('off');
   }
 }
-refresh();
+
+// ---------- Playground ----------
+async function loadModels() {
+  try {
+    const m = await fetch('/v1/models').then((r) => r.json());
+    const sel = $('pg-model');
+    sel.innerHTML = (m.data ?? []).map((x) => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('');
+  } catch { /* ignore */ }
+}
+
+async function sendPlayground() {
+  const model = $('pg-model').value;
+  const prompt = $('pg-prompt').value;
+  let buyer = $('pg-buyer').value.trim();
+  let voucher = $('pg-voucher').value.trim();
+  $('pg-status').textContent = 'sending…';
+  // On a devnet the router can hand the playground a voucher for the built-in
+  // demo buyer (loopback + CREDZ_DEV_FAUCET=1 only). If that 404s, we fall
+  // back to whatever the user pasted above.
+  if (!voucher) {
+    try {
+      const f = await fetch('/v1/dev/voucher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      if (f.ok) {
+        const j = await f.json();
+        voucher = j.voucher_header;
+        if (!buyer && j.buyer) buyer = j.buyer;
+        $('pg-voucher').value = voucher;
+        $('pg-buyer').value = buyer;
+      }
+    } catch { /* not a devnet */ }
+  }
+  const headers = { 'content-type': 'application/json' };
+  if (buyer) headers['x-credz-buyer'] = buyer;
+  if (voucher) headers['x-credz-voucher'] = voucher;
+  try {
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: prompt }] }),
+    });
+    const text = await res.text();
+    $('pg-status').textContent = `HTTP ${res.status}`;
+    try {
+      const j = JSON.parse(text);
+      const content = j?.choices?.[0]?.message?.content;
+      $('pg-out').textContent = content != null ? content + '\n\n— — —\n' + JSON.stringify(j, null, 2) : JSON.stringify(j, null, 2);
+    } catch {
+      $('pg-out').textContent = text;
+    }
+  } catch (err) {
+    $('pg-status').textContent = 'error';
+    $('pg-out').textContent = String(err?.message ?? err);
+  }
+}
+$('pg-send').addEventListener('click', () => void sendPlayground());
+$('pg-clear').addEventListener('click', () => { $('pg-out').textContent = 'No response yet.'; $('pg-status').textContent = ''; });
+
+// boot
+setView(location.hash.slice(1) || 'overview');
+void loadModels();
+void refresh();
 setInterval(refresh, 3000);
 </script>
 </body>

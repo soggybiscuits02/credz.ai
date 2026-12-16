@@ -171,6 +171,7 @@ export class RouterCore {
       cascadeTauMargin: config.cascadeTauMargin ?? DEFAULT_CASCADE_THRESHOLDS.tauMargin,
       toplocAuditRate: config.toplocAuditRate ?? TOPLOC_DEFAULT_AUDIT_RATE,
       requireConfidential: config.requireConfidential ?? false,
+      requireSignedDeposits: config.requireSignedDeposits ?? false,
     } as unknown as ResolvedRouterConfig;
     // Optional config carried outside Required<> (undefined-safe).
     (this.config as unknown as { cascadeTiers?: Record<string, CascadeTier> }).cascadeTiers = config.cascadeTiers ?? DEFAULT_CASCADE_TIERS;

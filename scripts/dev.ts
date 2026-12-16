@@ -258,6 +258,10 @@ async function main() {
   const gw = await core.startGateway(GATEWAY_PORT, HOST);
   logger.info(`gateway        ws://${HOST}:${gw.port} (tunnel mux)`);
 
+  // Dev convenience: enable the loopback-only voucher faucet so the web
+  // playground can send chat completions without a wallet. Set
+  // CREDZ_DEV_FAUCET=0 to disable.
+  if (process.env.CREDZ_DEV_FAUCET === undefined) process.env.CREDZ_DEV_FAUCET = '1';
   const api = createApiServer({ core, logger });
   const apiSrv = await api.listen(PORT, HOST);
   logger.info(`router api     ${apiSrv.url}  (OpenAI-compatible base: ${apiSrv.url}/v1)`);

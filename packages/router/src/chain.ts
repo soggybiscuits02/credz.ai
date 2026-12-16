@@ -303,6 +303,38 @@ export class ChainSettlementChain implements SettlementChain {
     });
   }
 
+  // ---- V3 protocol fee (18% on-chain escrow) views -------------------------
+
+  /** Immutable on-chain protocol fee rate (bps; 1800 = 18%). */
+  async protocolFeeBps(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'PROTOCOL_FEE_BPS', args: [] });
+  }
+
+  /** Accrued 18% protocol fee not yet withdrawn by the treasury. */
+  async pendingProtocolFees(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'pendingProtocolFees', args: [] });
+  }
+
+  /** Lifetime protocol fees accrued. */
+  async totalProtocolFeesAccrued(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalProtocolFeesAccrued', args: [] });
+  }
+
+  /** Lifetime protocol fees withdrawn by the treasury. */
+  async totalProtocolFeesWithdrawn(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalProtocolFeesWithdrawn', args: [] });
+  }
+
+  /** The 82% supplier claim pool funded by consumed voucher volume. */
+  async totalSupplierPoolFunded(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalSupplierPoolFunded', args: [] });
+  }
+
+  /** Treasury address (only account allowed to withdraw protocol fees). */
+  async treasury(): Promise<Address> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'treasury', args: [] });
+  }
+
   /** Whether the router's enclave measurement is approved in the EnclaveRegistry. */
   async isValidPcr0(pcr0Hex: string): Promise<boolean> {
     if (!this.enclaveRegistry) return false;
