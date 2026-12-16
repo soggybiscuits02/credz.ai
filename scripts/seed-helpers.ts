@@ -1,8 +1,19 @@
 /**
- * Demo seeding helpers shared by `scripts/dev.ts` and `scripts/seed-demo.ts`.
+ * V2-native demo seeding helpers (full blueprint, end-to-end).
  *
- * Everything here uses only public APIs + the mock provider admin routes so the
- * seed flow exercises the same paths real users and minters would.
+ * Everything here uses only public APIs + the mock provider admin routes + the
+ * local notary, so the seed flow exercises the exact paths production users,
+ * minters and stakers take:
+ *
+ *   supply   — cloud-credits session (enterprise sub-key) + local vLLM session,
+ *              both with REAL notarized zkTLS proofs (`{statement, proof}`),
+ *   demand   — buyer deposit + EIP-712 SpendVoucher + chat request,
+ *   audit    — canary + TOPLOC logit audit (router reference oracle),
+ *   settle   — epoch settlement (on-chain when a settlement chain is wired),
+ *   chain    — optional buyer on-chain deposit + supplier bond/claim (manifest).
+ *
+ * No legacy consumer-subscription sessions are registered: V2 supply routing is
+ * authorized capacity only.
  */
 import {
   demoSigner,
@@ -14,6 +25,7 @@ import {
   epochIdAt,
   type Logger,
 } from '@credz/shared';
+import { NotaryService, sessionRegistrationStatement } from '@credz/notary';
 import type { RouterCore } from '@credz/router';
 
 export interface SeedOptions {
@@ -21,7 +33,21 @@ export interface SeedOptions {
   apiUrl: string;
   providerUrl: string;
   notaryUrl?: string;
+  /** Embedded notary service (used to notarize session-registration proofs). */
+  notaryService?: NotaryService;
   logger: Logger;
+  /** Optional deployment manifest (scripts/deploy.ts) for the on-chain leg. */
+  manifest?: {
+    chainId: number;
+    clearinghouse: string;
+    usdc: string;
+    enclaveRegistry?: string;
+    rpcUrl?: string;
+  };
+  /** RPC URL for the local chain (when `manifest` is given). */
+  rpcUrl?: string;
+  /** Skip the on-chain buyer deposit/claim leg even when a manifest is present. */
+  skipChain?: boolean;
 }
 
 export interface SeedResult {
@@ -32,6 +58,9 @@ export interface SeedResult {
   depositMicro: string;
   chatStatus: number;
   chatTextPreview: string;
+  settlement?: { epochId: number; merkleRoot: string; treeSize: number; txHash: string | null; submittedOnChain: boolean };
+  canary?: { canaryId: string; passed: boolean } | null;
+  chain?: { buyerDepositTx?: string; settledOnChain?: boolean } | null;
 }
 
 async function createProviderAccount(providerUrl: string, provider: string): Promise<{ id: string; sessionToken: string; apiKey?: string }> {
@@ -45,6 +74,34 @@ async function createProviderAccount(providerUrl: string, provider: string): Pro
   return body.account;
 }
 
+/**
+ * Mint a real zkTLS session-registration proof: build the statement, notarize
+ * it against the (embedded) notary log, and return `{statement, proof}` exactly
+ * as a minter's browser/mobile wallet would.
+ */
+export async function notarizedSessionProof(args: {
+  notaryService: NotaryService;
+  provider: string;
+  providerUserId: string;
+  /** Optional SPKI hash that a TLS oracle observed for the provider endpoint. */
+  serverCertSpkiHash?: string;
+  plan?: string;
+}): Promise<{ statement: Record<string, unknown>; proof: Record<string, unknown> }> {
+  const statement = sessionRegistrationStatement({
+    provider: args.provider,
+    url: `https://provider.credz.local/${args.provider}/v1/whoami`,
+    status: 200,
+    responseBody: JSON.stringify({ activeSubscription: true, account: args.providerUserId, scope: ['chat.completions'] }),
+    serverCertSpkiHash: args.serverCertSpkiHash ?? `0x${'11'.repeat(32)}`,
+    providerUserId: args.providerUserId,
+    activeSubscription: true,
+    ...(args.plan ? { plan: args.plan } : {}),
+    salt: 'credz-devnet-seed',
+  });
+  const { proof } = await args.notaryService.notarize({ statement });
+  return { statement: statement as unknown as Record<string, unknown>, proof: proof as unknown as Record<string, unknown> };
+}
+
 export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
   const { core, apiUrl, providerUrl, logger } = opts;
   const minter = demoSigner('minter-demo').signer.address;
@@ -52,12 +109,21 @@ export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
   const staker = demoSigner('staker-dev').signer.address;
 
   // 1. Create provider accounts at the mock provider (the "seller" side).
-  const openaiAcct = await createProviderAccount(providerUrl, 'openai');
-  const anthropicAcct = await createProviderAccount(providerUrl, 'anthropic');
+  const cloudAcct = await createProviderAccount(providerUrl, 'cloud');
 
-  // 2. Register quota sessions with the router via public API.
+  // 2. Register V2 supply sessions with the router via public API — cloud
+  //    credits (enterprise sub-key) and local open-weight (vLLM stand-in).
   const sessions: SeedResult['sessions'] = [];
-  const register = async (provider: string, creds: Record<string, string>, providerUserId: string, models?: string[], plan?: string) => {
+  const register = async (
+    provider: string,
+    creds: Record<string, string>,
+    providerUserId: string,
+    models?: string[],
+    plan?: string,
+  ) => {
+    const zkProof = opts.notaryService
+      ? await notarizedSessionProof({ notaryService: opts.notaryService, provider, providerUserId, plan: plan ?? 'enterprise' })
+      : undefined;
     const res = await fetch(`${apiUrl}/v1/sessions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -68,9 +134,10 @@ export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
         provider_user_id: providerUserId,
         models,
         plan,
-        quota_requests: 200,
+        quota_requests: 500,
         quota_window_seconds: 3600,
-        min_jitter_ms: 25,
+        min_jitter_ms: 0,
+        ...(zkProof ? { zk_proof: zkProof } : {}),
       }),
     });
     if (!res.ok) {
@@ -81,18 +148,46 @@ export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
     sessions.push({ sessionId: out.sessionId, provider, providerUserId });
     logger.info(`seed: session ${out.sessionId} registered for ${provider} (account ${providerUserId})`);
   };
-  await register('openai', { sessionToken: openaiAcct.sessionToken }, openaiAcct.id, ['gpt-4o', 'gpt-4o-mini', 'o3-mini'], 'plus');
-  await register('anthropic', { sessionToken: anthropicAcct.sessionToken }, anthropicAcct.id, ['claude-3-5-sonnet', 'claude-3-5-haiku'], 'pro');
+  await register('cloud', { apiKey: cloudAcct.sessionToken, baseUrl: providerUrl }, cloudAcct.id, ['gpt-4o', 'gpt-4o-mini', 'claude-3-5-sonnet', 'o3-mini'], 'enterprise');
+  await register('local', {}, 'local-vllm-1', ['llama-3.3-70b', 'qwen-2.5-coder', 'deepseek-r1'], 'owned-gpu');
 
-  // 3. Fund the demo buyer (demo ledger deposit; on-chain in production).
-  const depositMicro = 25_000_000n; // $25
-  core.upsertBuyer(buyer.signer.address, depositMicro, 'buyer-demo');
+  // 3. Fund the demo buyer via the public deposit endpoint ($100 demo ledger).
+  const depositMicro = 100_000_000n; // $100
   const dep = await fetch(`${apiUrl}/v1/deposit`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ buyer: buyer.signer.address, amount_micro: '100000000' }),
+    body: JSON.stringify({ buyer: buyer.signer.address, amount_micro: depositMicro.toString() }),
   });
-  if (!dep.ok) logger.warn(`seed: deposit failed: ${dep.status}`);
+  if (!dep.ok) logger.warn(`seed: deposit failed: ${dep.status} ${await dep.text().catch(() => '')}`);
+
+  // 3b. Optional on-chain buyer deposit (real USDC into CredzClearinghouse).
+  let buyerDepositTx: string | undefined;
+  if (opts.manifest && opts.rpcUrl && !opts.skipChain) {
+    try {
+      const { CredzChainClient } = await import('@credz/sdk');
+      const { defineChain } = await import('viem');
+      const chainId = opts.manifest.chainId;
+      const chain = defineChain({
+        id: chainId,
+        name: `credz-${chainId}`,
+        nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 },
+        rpcUrls: { default: { http: [opts.rpcUrl] } },
+      });
+      const onchain = new CredzChainClient({
+        rpcUrl: opts.rpcUrl,
+        chain,
+        clearinghouse: opts.manifest.clearinghouse as `0x${string}`,
+        usdc: opts.manifest.usdc as `0x${string}`,
+        ...(opts.manifest.enclaveRegistry ? { enclaveRegistry: opts.manifest.enclaveRegistry as `0x${string}` } : {}),
+        privateKey: buyer.privateKey,
+      });
+      const { depositTx } = await onchain.depositUsdc(5_000_000n);
+      buyerDepositTx = depositTx;
+      logger.info(`seed: buyer deposited 5 USDC on-chain (tx ${depositTx})`);
+    } catch (err) {
+      logger.warn(`seed: on-chain buyer deposit skipped: ${(err as Error).message}`);
+    }
+  }
 
   // 4. Make one chat request as the buyer (auto-voucher for $5).
   const domain = voucherDomain(core.chain.chainId, core.chain.verifyingContract);
@@ -130,7 +225,9 @@ export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
     logger.warn(`seed: settlement failed: ${(err as Error).message}`);
     return null;
   });
-  if (settled) logger.info(`seed: epoch ${settled.epochId} settled root=${settled.merkleRoot.slice(0, 14)}… leaves=${settled.treeSize}`);
+  if (settled) {
+    logger.info(`seed: epoch ${settled.epochId} settled root=${settled.merkleRoot.slice(0, 14)}… leaves=${settled.treeSize}${settled.submittedOnChain ? ` on-chain tx=${settled.txHash}` : ''}`);
+  }
 
   return {
     minter,
@@ -140,5 +237,18 @@ export async function seedDemo(opts: SeedOptions): Promise<SeedResult> {
     depositMicro: depositMicro.toString(),
     chatStatus: chatRes.status,
     chatTextPreview: chatText.slice(0, 140),
+    ...(settled
+      ? {
+          settlement: {
+            epochId: settled.epochId,
+            merkleRoot: settled.merkleRoot,
+            treeSize: settled.treeSize,
+            txHash: settled.txHash,
+            submittedOnChain: settled.submittedOnChain,
+          },
+        }
+      : {}),
+    canary: canary ? { canaryId: canary.canaryId, passed: canary.passed } : null,
+    ...(buyerDepositTx ? { chain: { buyerDepositTx, settledOnChain: settled?.submittedOnChain } } : {}),
   };
 }

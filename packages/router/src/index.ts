@@ -8,6 +8,8 @@ export * from './ledger.js';
 export * from './audit.js';
 export * from './coroner.js';
 export * from './settlement.js';
+export * from './chain.js';
+export * from './oracle.js';
 export * from './batch.js';
 export * from './sse.js';
 export * from './core.js';

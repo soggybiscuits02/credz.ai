@@ -23,7 +23,8 @@
     "compile:contracts": "cd packages/contracts && npx hardhat compile",
     "dev": "node --disable-warning=ExperimentalWarning --import tsx scripts/dev.ts",
     "seed": "node --disable-warning=ExperimentalWarning --import tsx scripts/seed-demo.ts",
-    "smoke": "node --disable-warning=ExperimentalWarning --import tsx scripts/smoke.ts"
+    "smoke": "node --disable-warning=ExperimentalWarning --import tsx scripts/smoke.ts",
+    "deploy": "node --disable-warning=ExperimentalWarning --import tsx scripts/deploy.ts"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",

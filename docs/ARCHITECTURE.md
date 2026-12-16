@@ -1,6 +1,6 @@
-# credz.ai — V2.2 Production Architecture
+# credz.ai — V2.3 Production Architecture
 
-This document is the authoritative design reference for the V2.2 architecture (the final frozen engineering spec): a compliant clearinghouse for **authorized** AI compute capacity.
+This document is the authoritative design reference for the V2.3 architecture (the full blueprint, wired end-to-end): a compliant clearinghouse for **authorized** AI compute capacity.
 
 ---
 
@@ -238,9 +238,22 @@ Writes a JSON report (default `tmp/phase0-report.json`); exits 2 on NO-GO.
 
 ---
 
+## 10. Full blueprint (V2.3) — what is wired end-to-end
+
+| Blueprint piece | Implementation |
+|---|---|
+| **EIP-712 voucher consumption + Merkle settlement on-chain** | `packages/router/src/chain.ts` (`ChainSettlementChain`, viem). `submitSettlement` → `settleVouchers` (stale/non-increasing/over-deposit vouchers skipped) → `slash(wallet, nullifier)` for queued burns → `proposeEpoch(epochId, root, total)` (pulls the settler bond). Challenge-window `finalizeEpoch`; suppliers `claim(epochId, cumulativeEarned, proof)` from `CredzChainClient` (`packages/sdk/src/chain.ts`). |
+| **Deployable contracts** | `scripts/deploy.ts` deploys `MockUSDC` + `EnclaveRegistry` (schedule → advance 48h timelock → approve reference PCR0) + `CredzClearinghouse`, mints USDC, funds gas, approves settler bond, writes manifest. `npm run deploy`; devnet auto-deploys to a local Hardhat node. |
+| **TOPLOC on-chain slashing** | Failed KL audit (`verifyToplocCommitment` against a real reference) writes a `receipt_hash` (`toplocSlashReceiptHash`) and calls `slashWithToplocReceipt(wallet, receiptHash, divergenceKl, minKl)` — seizes the staker bond + escrowed yield. `tests: packages/router/test/chain-e2e.test.ts` (real Hardhat EVM). |
+| **Built-in TOPLOC reference oracle** | `packages/router/src/oracle.ts` (`createToplocOracle`): teacher-forced `score_output` pass on the reference runtime (`config.toplocOracle`), top-k alignment to the Fiat-Shamir checkpoint indices. Honest node KL ≈ 0; divergent commitments exceed 0.05 and are slashed. |
+| **Real zkTLS verification** | `packages/notary/src/verify.ts` (`verifyStatementSync`): schema → leaf hash → RFC-6962 inclusion → checkpoint root → EIP-712 signature (sync recovery with `@noble/curves` + viem `hashTypedData`). Called synchronously in `RouterCore.registerSession`; devnet runs `requireZk: true` + `allowUnverifiedSessions: false` with real notarized proofs. |
+| **V2-native devnet & seed** | `scripts/dev.ts` + `scripts/seed-helpers.ts`: local EVM, deployed contracts, live settlement chain, attested staker node (Nitro fixtures + execution receipts + pinned PCR0), cloud-credits + local sessions with zkTLS proofs, `ptu` node + live `PtuSidecarConnector`, real TOPLOC audits, on-chain buyer deposit + epoch proposal. No legacy consumer sessions. |
+| **Chain APIs + dashboard** | `/v1/chain`, `/v1/chain/epoch/:id`, `/v1/registry/pcr0/:pcr0`, `/v1/admin/chain/{finalize,slash,slash-toploc}`, `v2.chain` in `/v1/dashboard`, dashboard chain card. |
+
 ## 11. Known boundaries / future work
 
 - The mock provider stands in for a real vLLM/XGrammar runtime and real frontier APIs; the KL threshold and accuracy gates must be re-measured on real GPUs during the 7-day Phase 0.
-- `toplocReference` must be supplied by an operator running the reference model; without it only structural/index audit runs.
-- Cloud KMS/HSM for the vault key and on-chain settlement orchestration are wired for dev; production needs real RPC signing and monitoring.
+- The default TOPLOC oracle targets the local runtime; production operators point `toplocOracle.baseUrl` at their reference vLLM deployment (one deployment pinned per `ProfileID`). Without an oracle only structural/index audit runs.
+- `CredzChainClient.claim` is the supplier claim path; on-chain finalization is permissionless after the challenge window (`POST /v1/admin/chain/finalize` is the operator convenience).
+- Cloud KMS/HSM for the vault key and production RPC signing/monitoring remain operational hardening (the settlement adapter signs with a local key in devnet).
 - The legacy consumer engines remain compiled (and tested via existing unit tests) but are not registered for production sessions; they can be deleted in a cleanup pass.

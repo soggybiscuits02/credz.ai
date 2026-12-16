@@ -1,4 +1,4 @@
-# credz.ai HTTP API (V2.2)
+# credz.ai HTTP API (V2.3)
 
 Base URL in dev: `http://localhost:8787` (see `npm run dev`). All amounts in `micro-USDC` strings unless noted. JSON in/out. OpenAI-compatible routes accept any standard SDK.
 
@@ -74,6 +74,17 @@ Legacy prompt→chat shim (`{model, prompt, max_tokens, temperature, stream}`).
 ---
 
 ## Supply (minter / staker)
+
+### zkTLS session proofs (V2.3)
+
+`POST /v1/sessions` accepts `zk_proof: { statement, proof }` where `statement` is a notarized
+`session_registration` statement and `proof` is the notary inclusion proof (RFC-6962 audit path +
+EIP-712 signed checkpoint). When the router has a notary pinned (`notary.service`/`notary.address`,
+always true in the V2.3 devnet and production), the proof is verified **synchronously** at registration:
+statement schema → provider binding → leaf hash → Merkle inclusion → checkpoint root → checkpoint
+signature recovers to the pinned notary address. Invalid/tampered proofs are rejected with HTTP 400
+(`zkTLS proof rejected: <reason>`); a missing proof is rejected when `requireZk` is set.
+For the devnet, `scripts/seed-helpers.ts` generates real notarized proofs for every seeded session.
 
 ### `POST /v1/sessions`
 
@@ -196,6 +207,12 @@ Diagnostics: `{queued, leased, completed, preempted, connectors:[{connectorId, n
 
 ### `GET /v1/toploc/audits?limit=50`
 
+Each row includes `receipt_hash` — the deterministic keccak256 divergence receipt binding a failed
+audit to a wallet/task (`toplocSlashReceiptHash`) and used by the on-chain `slashWithToplocReceipt`.
+With a reference oracle configured (`toplocOracle`, wired in the V2.3 devnet), `max_kl` is the REAL
+measured KL divergence of the worker's commitment against the reference runtime; without one the
+audit is structural-only (`reason: structure_ok_no_reference`).
+
 `{object, data:[{id, task_id, node_id, profile_id, sampled, passed, max_kl, reason, created_at}], stats:{total, passed, failed}}`.
 
 ### `GET /v1/attestations`
@@ -236,6 +253,29 @@ Aggregate for the UI: `epoch_id`, `stats`, `economy`, `nodes`, `sessions`, `rece
 | `POST` | `/v1/admin/quota/reset` | — |
 | `POST` | `/v1/admin/coroner/probe` | `{session_id, node_id, task_id?, reason?}` |
 | `POST` | `/v1/admin/nullifiers/burn` | `{nullifier, reason?}` |
+| `POST` | `/v1/admin/chain/finalize` | `{epoch_id?}` — finalize a proposed epoch after the challenge window. |
+| `POST` | `/v1/admin/chain/slash` | `{wallet, nullifier?}` — owner `slash(wallet, nullifier)`. |
+| `POST` | `/v1/admin/chain/slash-toploc` | `{wallet, receipt_hash, divergence_kl, min_kl?}` — seize a staker bond on a TOPLOC divergence receipt. |
+
+### On-chain settlement status (V2.3)
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/chain` | Settlement chain config: chain id, clearinghouse + registry addresses, current epoch, on-chain epoch view (root/status/proposer), latest local + on-chain settlement tx. |
+| `GET` | `/v1/chain/epoch/:epochId` | Local settlement record + on-chain `epochOf(epochId)` (root, total, proposedAt, status 0/1/2/3). |
+| `GET` | `/v1/chain/stake/:wallet` | Staker bond + slash status: on-chain `stakerBondOf` (micro-USDC), `slashed`, and local node slash/trust state. |
+| `GET` | `/v1/registry/pcr0/:pcr0` | Whether a 48-byte enclave PCR0 is approved in `EnclaveRegistry` and pinned by the router. |
+
+`POST /v1/admin/settlement/run` now submits to the live chain when a settlement chain is configured:
+`settleVouchers` (buyer EIP-712 vouchers, stale/non-increasing/over-deposit vouchers skipped) →
+`slash(wallet, nullifier)` for queued burns → `proposeEpoch(epochId, merkleRoot, total)`; the response
+carries `submitted_on_chain` and the propose tx hash. Suppliers claim with
+`CredzChainClient.claim(epochId, cumulativeEarned, proof)` (`@credz/sdk`) using the proof served by
+`GET /v1/settlements/:epoch/proof/:wallet`.
+
+### Dashboard (`GET /v1/dashboard`)
+
+Adds `v2.chain`: `{ configured, on_chain, chain_id, clearinghouse, enclave_registry, verified_contract, latest_onchain_settlement }`.
 
 ---
 
@@ -254,7 +294,7 @@ Aggregate for the UI: `epoch_id`, `stats`, `economy`, `nodes`, `sessions`, `rece
 
 `POST /admin/accounts {provider}` → `{account:{id, sessionToken, …}}`; `POST /admin/accounts/:id/{exhaust-window,deactivate,reactivate,revoke-tokens,reset-window}`; `GET /admin/health|stats`; `POST /admin/reset`.
 
-Upstream stand-ins: OpenAI/Anthropic/Copilot/cloud endpoints plus `POST /local/v1/chat/completions` (vLLM shape: `guided_json`, `logprobs`, `top_logprobs`, `continue_final_message`, `prompt_token_ids`).
+Upstream stand-ins: OpenAI/Anthropic/Copilot/cloud endpoints plus `POST /local/v1/chat/completions` (vLLM shape: `guided_json`, `logprobs`, `top_logprobs`, `continue_final_message`, `prompt_token_ids`, and `score_output` — teacher-forced logprob scoring of an exact output string, used by the TOPLOC reference oracle).
 
 ---
 

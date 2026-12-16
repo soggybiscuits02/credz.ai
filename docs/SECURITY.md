@@ -1,4 +1,4 @@
-# credz.ai — Security, Privacy & Compliance Model (V2.2)
+# credz.ai — Security, Privacy & Compliance Model (V2.3)
 
 This document describes the threat model, the guarantees each mechanism provides, what is *not* guaranteed, and the compliance boundaries of the protocol.
 
@@ -149,6 +149,32 @@ Streaming responses can fail after bytes have been delivered. The implementation
 - [ ] Run the Phase 0 benchmark on real hardware and record the gate results before launch.
 
 ---
+
+## 8b. V2.3 verification changes (what is now cryptographically enforced)
+
+- **zkTLS proofs are verified, not structurally checked.** `verifyStatementSync` runs at
+  `POST /v1/sessions` before any session is registered. It recomputes the statement leaf
+  (`sha256(0x00 || canonicalJson(statement))`), folds the RFC-6962 audit path to the checkpoint root,
+  and recovers the checkpoint signer from the EIP-712 `CredzNotary` digest (synchronous secp256k1
+  recovery via `@noble/curves` + viem `hashTypedData`), pinning the notary address. Tampered
+  statements, swapped proofs, wrong chain ids and wrong notary addresses are rejected with HTTP 400.
+  The devnet runs `requireZk: true` and `allowUnverifiedSessions: false`; every seeded session carries
+  a real notarized proof.
+- **TOPLOC audits compare against a real reference pass.** `createToplocOracle` teacher-forces the
+  worker's exact output on the reference runtime (`score_output`) and verifies the top-k logprob
+  distribution at the Fiat-Shamir checkpoint indices with `computeKlDivergence` (threshold 0.05). An
+  honest node measures KL ≈ 0; a node serving a different model measures > 0.5 and is slashed. Failed
+  audits persist a deterministic `receipt_hash` bound to (wallet, task, node, KL, reason).
+- **Slashing is enforceable on-chain.** `RouterCore.slashOnChainForToploc` calls
+  `CredzClearinghouse.slashWithToplocReceipt(wallet, receiptHash, divergenceKl, minKl)` — the contract
+  enforces `receiptHash != 0`, single-use receipts, `divergenceKl > minKl`, not-already-slashed, and
+  seizes the staker bond + un-withdrawn escrowed yield to the treasury. Nullifier burns map to
+  `slash(wallet, nullifier)` via the settlement submission (`slashedWallets`).
+- **Settlement is on-chain and voucher-capped.** `ChainSettlementChain` consumes each buyer's EIP-712
+  SpendVoucher via `settleVouchers` (the contract enforces strictly increasing nonces, non-decreasing
+  cumulative caps, cap ≤ deposit) before `proposeEpoch(epochId, root, total)`; supplier payouts are
+  bounded by `totalConsumed` and claimed with Merkle proofs (`claim`). Stale, non-increasing or
+  over-deposit vouchers are skipped client-side so one bad voucher cannot brick an epoch.
 
 ## 9. Residual risks
 

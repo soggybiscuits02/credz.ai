@@ -24,7 +24,7 @@ import {
 import { epochIdAt } from '@credz/shared';
 import type { Store } from './store.js';
 import type { Ledger } from './ledger.js';
-import type { ResolvedRouterConfig, SettlementSubmission, SettlementVoucherInput } from './types.js';
+import type { ResolvedRouterConfig, SettlementSubmission, SettlementVoucherInput, SlashedWalletNotice } from './types.js';
 import { computeNullifier } from '@credz/shared';
 
 export interface SettlementEpochRecord {
@@ -78,10 +78,13 @@ export class SettlementEngine {
         authorizedCumulative: BigInt(v.cumulative_micro),
         nonce: BigInt(v.nonce),
         signature: v.signature,
+        epochId: BigInt(v.epoch_id),
       }));
 
-    // Slashed nullifiers queued for burn.
-    const slashedRows = this.store.all<{ nullifier: string }>('SELECT nullifier FROM nullifiers WHERE burned = 1');
+    // Slashed nullifiers queued for burn (with the wallet that was bound to them).
+    const slashedRows = this.store.all<{ nullifier: string; session_id: string | null; provider: string | null; minter_wallet: string | null; burned_reason: string | null }>(
+      'SELECT nullifier, session_id, provider, minter_wallet, burned_reason FROM nullifiers WHERE burned = 1',
+    );
     const slashedNullifiers = slashedRows.map((r) => r.nullifier as Hex);
 
     const totalAmountMicro = entries.reduce((s, e) => s + e.cumulativeEarned, 0n);
@@ -116,9 +119,31 @@ export class SettlementEngine {
       this.ledger.markSettled(epochId);
     });
 
+    // Wallets bound to burned nullifiers (via their session) or slashed nodes.
+    const slashedWallets: SlashedWalletNotice[] = [];
+    for (const r of slashedRows) {
+      let wallet: string | null = r.minter_wallet;
+      if (r.session_id) {
+        const sess = this.store.get<{ minter_wallet: string }>('SELECT minter_wallet FROM sessions WHERE id = ?', r.session_id);
+        if (sess?.minter_wallet) wallet = sess.minter_wallet;
+      }
+      if (wallet && /^0x[0-9a-fA-F]{40}$/.test(wallet)) {
+        slashedWallets.push({ wallet: wallet as Address, nullifier: r.nullifier as Hex, reason: r.burned_reason ?? 'burn' });
+      }
+    }
+    // Slashed nodes: bind the node wallet to `slash(wallet, 0)`.
+    const slashedNodes = this.store.all<{ wallet: string; slashed: number }>('SELECT wallet, slashed FROM nodes WHERE slashed = 1');
+    const slashWalletAddrs = new Set(slashedWallets.map((s) => s.wallet.toLowerCase()));
+    for (const n of slashedNodes) {
+      if (!n.wallet || !/^0x[0-9a-fA-F]{40}$/.test(n.wallet)) continue;
+      if (slashWalletAddrs.has(n.wallet.toLowerCase())) continue;
+      slashWalletAddrs.add(n.wallet.toLowerCase());
+      slashedWallets.push({ wallet: n.wallet as Address, reason: 'slashed_node' });
+    }
+
     let txHash: string | null = null;
     let submittedOnChain = false;
-    if (this.config.settlementChain && entries.length > 0) {
+    if (this.config.settlementChain && (entries.length > 0 || slashedWallets.length > 0)) {
       const submission: SettlementSubmission = {
         epochId: BigInt(epochId),
         merkleRoot: tree.root,
@@ -126,6 +151,7 @@ export class SettlementEngine {
         actualSpends: buyers.map((b) => spendByBuyer.get(b.buyer.toLowerCase()) ?? 0n),
         vouchers: buyers.map((b) => ({ ...b }) as SettlementVoucherInput),
         slashedNullifiers,
+        slashedWallets,
       };
       try {
         const res = await this.config.settlementChain.submitSettlement(submission);
