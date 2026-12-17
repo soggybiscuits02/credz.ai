@@ -8,9 +8,6 @@
   <img alt="tests" src="https://img.shields.io/badge/tests-170%20unit%20%C2%B7%2047%20contracts%20%C2%B7%204%20extension%20%C2%B7%2025%20smoke-2563eb" />
   <img alt="fee" src="https://img.shields.io/badge/protocol%20fee-18%25%20immutable-f59e0b" />
 </p>
-
-> **Compliance note.** credz.ai only trades **authorized capacity**: enterprise Provisioned Throughput Units (PTU) with idle headroom, enterprise cloud credits (AWS Bedrock / Azure OpenAI / Vertex sub-keys scoped to `chat.completions`), and open-weight models on owned GPUs. There is **no consumer-web scraping, no shared-account renting, and no anti-bot evasion**. The earlier design that rented consumer subscriptions through browser automation was removed in the V2 architecture and is refused by the router by default.
-
 ---
 
 ## Contents
