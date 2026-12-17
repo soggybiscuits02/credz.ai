@@ -18,3 +18,4 @@ export * from './cascade.js';
 export * from './constrained.js';
 export * from './unit-economics.js';
 export * from './clearinghouse-abi.js';
+export * from './zk.js';

@@ -106,6 +106,63 @@ export class Ledger {
       .sort((a, b) => (b.earnedMicro > a.earnedMicro ? 1 : b.earnedMicro < a.earnedMicro ? -1 : 0));
   }
 
+  /**
+   * Supplier-payable cumulative earnings (all time) up through `epochId` inclusive:
+   * every wallet's earnings EXCLUDING the `treasury` role. The treasury's 18%
+   * protocol fee is settled ON-CHAIN at voucher consumption (`PROTOCOL_FEE_BPS`
+   * accrues to `totalProtocolFeesAccrued` and the treasury withdraws it via
+   * `withdrawProtocolFees`), so it must never appear in the supplier claim tree
+   * (otherwise it would be paid twice and exceed the 82% supplier pool).
+   */
+  supplierCumulativeEarnings(epochId?: number): Array<{ wallet: string; earnedMicro: bigint; roles: Record<string, bigint> }> {
+    const where = epochId === undefined ? "WHERE role != 'treasury'" : "WHERE role != 'treasury' AND epoch_id <= ?";
+    const rows = this.store.all<{ wallet: string; role: string; total: number }>(
+      `SELECT wallet, role, SUM(amount_micro) AS total FROM ledger ${where} GROUP BY wallet, role`,
+      ...(epochId === undefined ? [] : [epochId]),
+    );
+    const map = new Map<string, { earnedMicro: bigint; roles: Record<string, bigint> }>();
+    for (const r of rows) {
+      const entry = map.get(r.wallet) ?? { earnedMicro: 0n, roles: {} };
+      entry.earnedMicro += BigInt(r.total);
+      entry.roles[r.role] = (entry.roles[r.role] ?? 0n) + BigInt(r.total);
+      map.set(r.wallet, entry);
+    }
+    return Array.from(map.entries())
+      .map(([wallet, v]) => ({ wallet, ...v }))
+      .filter((e) => e.earnedMicro > 0n)
+      .sort((a, b) => (b.earnedMicro > a.earnedMicro ? 1 : b.earnedMicro < a.earnedMicro ? -1 : 0));
+  }
+
+  /** Cumulative buyer spend (all buyers, all time) through `epochId` inclusive. */
+  buyerSpendCumulative(epochId?: number): bigint {
+    const where = epochId === undefined ? "WHERE kind = 'spend' AND role = 'buyer'" : "WHERE kind = 'spend' AND role = 'buyer' AND epoch_id <= ?";
+    const row = this.store.get<{ total: number }>(
+      `SELECT COALESCE(SUM(amount_micro), 0) AS total FROM ledger ${where}`,
+      ...(epochId === undefined ? [] : [epochId]),
+    );
+    return -BigInt(row?.total ?? 0);
+  }
+
+  /** Per-buyer cumulative spend through `epochId` inclusive (the on-chain `consumedOf` value). */
+  buyerCumulativeSpends(epochId?: number): Array<{ buyer: string; cumulativeMicro: bigint }> {
+    const where = epochId === undefined ? "WHERE kind = 'spend' AND role = 'buyer'" : "WHERE kind = 'spend' AND role = 'buyer' AND epoch_id <= ?";
+    const rows = this.store.all<{ wallet: string; total: number }>(
+      `SELECT wallet, SUM(amount_micro) AS total FROM ledger ${where} GROUP BY wallet`,
+      ...(epochId === undefined ? [] : [epochId]),
+    );
+    return rows.map((r) => ({ buyer: r.wallet, cumulativeMicro: -BigInt(r.total) }));
+  }
+
+  /** Treasury protocol-fee earnings (role = treasury, kind = earn) through `epochId`. */
+  protocolFeeEarnings(epochId?: number): bigint {
+    const where = epochId === undefined ? "WHERE role = 'treasury' AND kind = 'earn'" : "WHERE role = 'treasury' AND kind = 'earn' AND epoch_id <= ?";
+    const row = this.store.get<{ total: number }>(
+      `SELECT COALESCE(SUM(amount_micro), 0) AS total FROM ledger ${where}`,
+      ...(epochId === undefined ? [] : [epochId]),
+    );
+    return BigInt(row?.total ?? 0);
+  }
+
   /** Wallet earnings restricted to epochs strictly before `epochId` and including `epochId`. */
   earningsForEpoch(epochId: number): Array<{ wallet: string; amountMicro: bigint }> {
     const rows = this.store.all<{ wallet: string; total: number }>(

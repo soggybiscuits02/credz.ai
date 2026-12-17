@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>credz.ai Seller Node</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0d12;
+        --panel: #131722;
+        --border: #232a3a;
+        --text: #e6e8ef;
+        --muted: #8b94a7;
+        --accent: #22c55e;
+        --accent-dim: #14532d;
+        --warn: #f59e0b;
+        --danger: #ef4444;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        width: 360px;
+        font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        background: linear-gradient(180deg, #10141d, #0b0d12);
+      }
+      header h1 { font-size: 14px; margin: 0; letter-spacing: 0.2px; }
+      header .ver { color: var(--muted); font-size: 11px; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        color: var(--muted);
+      }
+      .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+      .pill.on { color: var(--accent); border-color: var(--accent-dim); }
+      .pill.on .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+      main { padding: 12px 14px 14px; }
+      .field { margin-bottom: 10px; }
+      label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.4px; }
+      input, select {
+        width: 100%;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--text);
+        padding: 8px 9px;
+        font-size: 12.5px;
+        outline: none;
+      }
+      input:focus, select:focus { border-color: #3b82f6; }
+      .row { display: flex; gap: 8px; }
+      .row .field { flex: 1; }
+      .hint { color: var(--muted); font-size: 11px; margin-top: 4px; line-height: 1.4; }
+      .compliance {
+        background: #0f1a12;
+        border: 1px solid var(--accent-dim);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 11px;
+        color: #a7f3d0;
+        line-height: 1.45;
+        margin-bottom: 10px;
+      }
+      .actions { display: flex; gap: 8px; margin-top: 12px; }
+      button {
+        flex: 1;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        padding: 9px 10px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary { background: var(--accent-dim); border-color: var(--accent); color: #dcfce7; }
+      button.danger { background: #3b1111; border-color: #7f1d1d; color: #fecaca; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .status {
+        margin-top: 12px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 9px 10px;
+        font-size: 11.5px;
+      }
+      .status dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; }
+      .status dt { color: var(--muted); }
+      .status dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+      .error { color: var(--danger); font-size: 11.5px; margin-top: 8px; min-height: 14px; white-space: pre-wrap; }
+      .saved { color: var(--accent); font-size: 11.5px; margin-top: 8px; min-height: 14px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>credz.ai Seller Node</h1>
+        <div class="ver">Attach authorized capacity · v3.0.0</div>
+      </div>
+      <span id="state-pill" class="pill"><span class="dot"></span><span id="state-text">off</span></span>
+    </header>
+    <main>
+      <div class="compliance">
+        <strong>Authorized capacity only.</strong> Attach enterprise PTU headroom, a tenant-scoped cloud-credit key, or a local
+        open-weight endpoint on hardware you own. No consumer-subscription scraping, no cookie reuse, no anti-bot evasion.
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="kind">Capacity type</label>
+          <select id="kind">
+            <option value="local">Local open-weight (vLLM / Ollama / llama.cpp)</option>
+            <option value="cloud">Enterprise cloud credits (sub-key)</option>
+            <option value="ptu">Enterprise PTU headroom</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="routerUrl">Router URL</label>
+        <input id="routerUrl" type="url" placeholder="https://router.credz.ai" autocomplete="off" />
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="nodeId">Node ID</label>
+          <input id="nodeId" type="text" placeholder="node_xxxxxxxx" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="maxConcurrent">Max concurrent</label>
+          <input id="maxConcurrent" type="number" min="1" max="32" step="1" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="models">Models (comma separated)</label>
+        <input id="models" type="text" placeholder="llama-3.3-70b, qwen-2.5-coder" autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label for="upstreamBaseUrl">Upstream base URL (OpenAI-compatible)</label>
+        <input id="upstreamBaseUrl" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" />
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="upstreamDeployment">Deployment / model override</label>
+          <input id="upstreamDeployment" type="text" placeholder="(optional)" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="upstreamApiKey">Upstream API key</label>
+          <input id="upstreamApiKey" type="password" placeholder="(local: leave blank)" autocomplete="off" />
+        </div>
+      </div>
+      <div class="hint">Keys are stored only in <code>chrome.storage.local</code> on this device and sent only to your upstream.</div>
+
+      <div class="actions">
+        <button id="save" type="button">Save</button>
+        <button id="start" type="button" class="primary">Start</button>
+        <button id="stop" type="button" class="danger">Stop</button>
+      </div>
+      <div id="saved-msg" class="saved"></div>
+      <div id="error-msg" class="error"></div>
+
+      <div class="status">
+        <dl>
+          <dt>Running</dt><dd id="st-running">—</dd>
+          <dt>Polls</dt><dd id="st-polls">—</dd>
+          <dt>Leases handled</dt><dd id="st-leases">—</dd>
+          <dt>Preempted</dt><dd id="st-preempted">—</dd>
+          <dt>Errors</dt><dd id="st-errors">—</dd>
+          <dt>Last poll</dt><dd id="st-lastpoll">—</dd>
+        </dl>
+      </div>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

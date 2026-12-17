@@ -16,14 +16,30 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
 ///  1. Buyers `deposit` USDC and sign EIP-712 `SpendVoucher`s — a monotonic
 ///     cumulative cap per buyer per epoch.
 ///  2. The settler calls `settleVouchers` for an epoch to consume buyers'
-///     deposits up to their signed cumulative caps.
+///     deposits up to their signed cumulative caps. Every consumed delta is
+///     split on-chain: `PROTOCOL_FEE_BPS` (18%) accrues to the treasury as the
+///     protocol/escrow fee (`totalProtocolFeesAccrued`, withdrawable by the
+///     treasury via `withdrawProtocolFees`), and the remaining 82% funds the
+///     supplier claim pool (minter 50% + staker 30% + audit reserve 2%).
 ///  3. The settler `proposeEpoch`s the supplier payout Merkle root (bonded).
 ///     After the optimistic challenge window, anyone can `finalizeEpoch`.
-///  4. Suppliers call `claim` with a Merkle proof of their cumulative earnings.
-///  5. The audit authority can `slash` a wallet (e.g. a burned nullifier).
+///  4. Suppliers call `claim` with a Merkle proof of their cumulative earnings;
+///     payouts can never exceed the 82% supplier pool actually funded by
+///     consumed vouchers.
+///  5. The treasury withdraws the accrued 18% protocol fee at any time
+///     (`withdrawProtocolFees`).
+///  6. The audit authority can `slash` a wallet (e.g. a burned nullifier).
 contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using ECDSA for bytes32;
+
+    /// @notice Basis-points denominator.
+    uint256 public constant BPS = 10_000;
+    /// @notice Protocol / escrow fee on every consumed voucher delta: 18%.
+    ///         Immutable by construction — no admin can change the take rate.
+    uint256 public constant PROTOCOL_FEE_BPS = 1_800;
+    /// @notice Share of every consumed delta that funds the supplier claim pool: 82%.
+    uint256 public constant SUPPLIER_POOL_BPS = 10_000 - 1_800;
 
     /// @notice Max staleness for a voucher before it can no longer be settled (7 days).
     uint256 public constant MAX_VOUCHER_AGE = 7 days;
@@ -64,6 +80,9 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
         uint256 proposedAt;
         address proposer;
         uint8 status; // 0 = none, 1 = pending, 2 = finalized, 3 = voided
+        /// @dev Bond actually pulled for this proposal (immutable once proposed,
+        ///      so later `setSettlerBond` changes cannot strand or under-refund it).
+        uint256 bond;
     }
 
     /// @notice USDC deposited per buyer.
@@ -107,14 +126,24 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
 
     /// @notice Current unspent buyer deposit balances held by the contract.
     uint256 public totalDeposits;
-    /// @notice Cumulative buyer spend consumed via vouchers (owed to suppliers/treasury).
+    /// @notice Cumulative buyer spend consumed via vouchers (gross, before the protocol fee).
     uint256 public totalConsumed;
-    /// @notice Cumulative supplier earnings paid out.
+    /// @notice Share of `totalConsumed` that funds the supplier claim pool (82%).
+    ///         Claim payouts can never exceed this (see `claim`).
+    uint256 public totalSupplierPoolFunded;
+    /// @notice Share of `totalConsumed` accrued to the treasury as the 18% protocol
+    ///         / escrow fee. Withdrawable by the treasury via `withdrawProtocolFees`.
+    uint256 public totalProtocolFeesAccrued;
+    /// @notice Cumulative protocol fees already withdrawn by the treasury.
+    uint256 public totalProtocolFeesWithdrawn;
+    /// @notice Cumulative supplier earnings paid out (from the supplier pool).
     uint256 public totalWithdrawn;
 
     event Deposited(address indexed buyer, uint256 amount);
     event Withdrawn(address indexed buyer, uint256 amount);
     event VoucherConsumed(address indexed buyer, uint256 epochId, uint256 cumulativeUsdc, uint256 nonce);
+    event ProtocolFeeAccrued(uint256 indexed epochId, uint256 feeAmount, uint256 supplierPoolAmount);
+    event ProtocolFeesWithdrawn(address indexed to, uint256 amount);
     event EpochProposed(uint256 indexed epochId, bytes32 merkleRoot, uint256 totalAmount, address proposer);
     event EpochFinalized(uint256 indexed epochId, bytes32 merkleRoot);
     event EpochVoided(uint256 indexed epochId, address by);
@@ -146,6 +175,7 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     error AlreadySlashed();
     error InsufficientFreeBalance();
     error InsufficientSettlementPool();
+    error ExceedsVoucherCap(uint256 requested, uint256 cap);
     // V2.2
     error BondAlreadyPosted();
     error NoBond();
@@ -224,27 +254,98 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     }
 
     /**
-     * @notice Consume buyers' vouchers for an epoch's billing. Only the settler or owner
-     *         may call. Each voucher must be buyer-signed, strictly newer (nonce), have a
-     *         non-decreasing cumulative cap, and stay within the buyer's deposit.
+     * @notice Consume buyers' vouchers up to their full signed cumulative cap.
+     *         Only the settler or owner may call. Each voucher must be
+     *         buyer-signed, strictly newer (nonce), have a non-decreasing
+     *         cumulative cap, and stay within the buyer's deposit.
+     *
+     *         Prefer `settleVouchersWithAmounts` in production: it debits only
+     *         the metered spend (<= the signed cap) instead of the whole cap.
      */
     function settleVouchers(SpendVoucher[] calldata vouchers, bytes[] calldata signatures) external nonReentrant {
+        uint256[] memory amounts = new uint256[](vouchers.length);
+        for (uint256 i = 0; i < vouchers.length; i++) amounts[i] = vouchers[i].cumulativeUsdc;
+        _settleVouchers(vouchers, signatures, amounts);
+    }
+
+    /**
+     * @notice Consume buyers' vouchers up to the metered cumulative spend.
+     * @param vouchers        buyer-signed EIP-712 SpendVouchers (authorization ceilings)
+     * @param signatures      voucher signatures
+     * @param cumulativeSpends metered cumulative spend per buyer through this epoch;
+     *                         each must satisfy `consumedOf[buyer] <= cumulativeSpends[i] <= v.cumulativeUsdc`.
+     *
+     *         A voucher is an authorization ceiling, never a charge: the buyer is
+     *         debited exactly the metered cumulative spend (publicly auditable in
+     *         the router ledger), bounded by what the buyer signed and their deposit.
+     *
+     *         Every consumed delta is split on-chain at the immutable protocol fee:
+     *           fee          = delta * PROTOCOL_FEE_BPS / BPS      (18% → treasury escrow)
+     *           supplierPool = delta - fee                          (82% → supplier claim pool)
+     *         The supplier-pool share is what caps supplier claims; the fee accrues
+     *         to `totalProtocolFeesAccrued` and is paid out only to `treasury`.
+     */
+    function settleVouchersWithAmounts(
+        SpendVoucher[] calldata vouchers,
+        bytes[] calldata signatures,
+        uint256[] calldata cumulativeSpends
+    ) external nonReentrant {
+        if (cumulativeSpends.length != vouchers.length) revert InvalidVoucher();
+        _settleVouchers(vouchers, signatures, cumulativeSpends);
+    }
+
+    function _settleVouchers(SpendVoucher[] calldata vouchers, bytes[] calldata signatures, uint256[] memory consumeTo) internal {
         if (msg.sender != settler && msg.sender != owner()) revert NotAuthorized();
         if (vouchers.length != signatures.length) revert InvalidVoucher();
+        uint256 epochFee = 0;
+        uint256 epochPool = 0;
+        uint256 lastEpochId = 0;
+        bool sawEpoch = false;
         for (uint256 i = 0; i < vouchers.length; i++) {
             SpendVoucher calldata v = vouchers[i];
             if (!verifyVoucher(v, signatures[i])) revert InvalidVoucher();
             if (v.nonce <= consumedNonceOf[v.buyer]) revert VoucherReplay();
-            if (v.cumulativeUsdc < consumedOf[v.buyer]) revert VoucherReplay();
             uint256 cap = depositOf[v.buyer];
             if (v.cumulativeUsdc > cap) revert InsufficientDeposit(v.cumulativeUsdc, cap);
-            uint256 delta = v.cumulativeUsdc - consumedOf[v.buyer];
+            // Authorization ceiling: never consume more than the buyer signed.
+            if (consumeTo[i] > v.cumulativeUsdc) revert ExceedsVoucherCap(consumeTo[i], v.cumulativeUsdc);
+            // Cumulative spend is monotonic; never decrease or replay an older total.
+            if (consumeTo[i] < consumedOf[v.buyer]) revert VoucherReplay();
+            uint256 delta = consumeTo[i] - consumedOf[v.buyer];
             consumedNonceOf[v.buyer] = v.nonce;
-            consumedOf[v.buyer] = v.cumulativeUsdc;
+            consumedOf[v.buyer] = consumeTo[i];
             totalConsumed += delta;
             totalDeposits -= delta;
-            emit VoucherConsumed(v.buyer, v.epochId, v.cumulativeUsdc, v.nonce);
+            uint256 fee = (delta * PROTOCOL_FEE_BPS) / BPS;
+            uint256 poolShare = delta - fee;
+            if (fee > 0) totalProtocolFeesAccrued += fee;
+            if (poolShare > 0) totalSupplierPoolFunded += poolShare;
+            epochFee += fee;
+            epochPool += poolShare;
+            if (!sawEpoch) {
+                sawEpoch = true;
+                lastEpochId = v.epochId;
+            }
+            emit VoucherConsumed(v.buyer, v.epochId, consumeTo[i], v.nonce);
         }
+        if (epochFee > 0 || epochPool > 0) emit ProtocolFeeAccrued(lastEpochId, epochFee, epochPool);
+    }
+
+    /**
+     * @notice Withdraw accrued protocol fees (18% of consumed voucher volume).
+     *         Callable ONLY by the treasury address — the operator/settler key
+     *         cannot move these funds. The fee rate is a compile-time constant
+     *         (`PROTOCOL_FEE_BPS`), so no admin can change the take rate.
+     * @param amount micro-USDC to withdraw (must be <= accrued & un-withdrawn fees)
+     */
+    function withdrawProtocolFees(uint256 amount) external nonReentrant {
+        if (msg.sender != treasury) revert NotAuthorized();
+        if (amount == 0) revert ZeroAmount();
+        uint256 available = totalProtocolFeesAccrued - totalProtocolFeesWithdrawn;
+        if (amount > available) revert InsufficientFreeBalance();
+        totalProtocolFeesWithdrawn += amount;
+        usdc.safeTransfer(treasury, amount);
+        emit ProtocolFeesWithdrawn(treasury, amount);
     }
 
     // ---------------------------------------------------------------------
@@ -259,15 +360,17 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     function proposeEpoch(uint256 epochId, bytes32 merkleRoot, uint256 totalAmount) external nonReentrant {
         EpochProposal storage p = _epochs[epochId];
         if (p.status != 0) revert EpochAlreadyProposed();
-        if (settlerBond > 0) {
-            usdc.safeTransferFrom(msg.sender, address(this), settlerBond);
-            heldBonds += settlerBond;
+        uint256 bond = settlerBond;
+        if (bond > 0) {
+            usdc.safeTransferFrom(msg.sender, address(this), bond);
+            heldBonds += bond;
         }
         p.merkleRoot = merkleRoot;
         p.totalAmount = totalAmount;
         p.proposedAt = block.timestamp;
         p.proposer = msg.sender;
         p.status = 1;
+        p.bond = bond;
         emit EpochProposed(epochId, merkleRoot, totalAmount, msg.sender);
     }
 
@@ -277,7 +380,7 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
         if (p.status != 1) revert EpochNotPending();
         if (block.timestamp < p.proposedAt + challengeWindow) revert ChallengeWindowActive();
         p.status = 2;
-        uint256 bond = settlerBond;
+        uint256 bond = p.bond;
         if (bond > 0 && heldBonds >= bond) {
             heldBonds -= bond;
             if (p.proposer != address(0)) usdc.safeTransfer(p.proposer, bond);
@@ -294,7 +397,7 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
         if (p.status != 1) revert EpochNotPending();
         if (block.timestamp > p.proposedAt + challengeWindow) revert ChallengeWindowClosed();
         p.status = 3;
-        uint256 bond = settlerBond;
+        uint256 bond = p.bond;
         if (bond > 0 && heldBonds >= bond) {
             heldBonds -= bond;
             usdc.safeTransfer(treasury, bond);
@@ -317,10 +420,12 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
         if (!MerkleProof.verify(proof, p.merkleRoot, leaf)) revert InvalidProof();
 
         uint256 delta = cumulativeEarned - withdrawnOf[msg.sender];
-        // Supplier payouts can only draw from buyer funds actually consumed via
-        // vouchers (plus any donated pool). This caps the settler's authority:
-        // a fraudulent root cannot drain unspent buyer deposits.
-        if (totalWithdrawn + delta > totalConsumed) revert InsufficientSettlementPool();
+        // Supplier payouts can only draw from the 82% supplier pool actually
+        // funded by consumed vouchers — never from unspent buyer deposits,
+        // never from the accrued 18% protocol fee, and never from bonds/escrow.
+        // This caps the settler's authority: a fraudulent root cannot drain
+        // funds the contract does not owe suppliers.
+        if (totalWithdrawn + delta > totalSupplierPoolFunded) revert InsufficientSettlementPool();
         withdrawnOf[msg.sender] = cumulativeEarned;
         totalWithdrawn += delta;
         usdc.safeTransfer(msg.sender, delta);
@@ -328,7 +433,7 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     }
 
     /// @notice Slash a wallet (audit authority) and optionally burn the bound nullifier.
-    function slash(address wallet, bytes32 nullifier) external onlyOwner {
+    function slash(address wallet, bytes32 nullifier) external onlyOwner nonReentrant {
         if (slashed[wallet]) revert AlreadySlashed();
         slashed[wallet] = true;
         if (nullifier != bytes32(0)) {
@@ -372,7 +477,7 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
     ///         authority) so the contract actually holds the escrowed funds; the
     ///         escrow obligation is recorded for `staker` and the unlock time is
     ///         set/extended to `block.timestamp + 7 days`.
-    function accrueEscrowedYield(address staker, uint256 amount) external onlyOwner {
+    function accrueEscrowedYield(address staker, uint256 amount) external onlyOwner nonReentrant {
         if (staker == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
         if (!isBondedStaker[staker]) revert NotBondedStaker();
@@ -436,14 +541,20 @@ contract CredzClearinghouse is EIP712, Ownable, ReentrancyGuard {
         emit SlashedWithReceipt(wallet, bondSlashed, escrowSlashed, receiptHash, divergenceKl);
     }
 
-    /// @notice Unpaid supplier pool: consumed buyer funds not yet claimed.
+    /// @notice Unpaid supplier pool: the 82% pool funded by consumed vouchers not yet claimed.
     function unpaidSupplierPool() public view returns (uint256) {
-        return totalConsumed > totalWithdrawn ? totalConsumed - totalWithdrawn : 0;
+        return totalSupplierPoolFunded > totalWithdrawn ? totalSupplierPoolFunded - totalWithdrawn : 0;
     }
 
-    /// @notice USDC the contract owes: unspent buyer deposits + unpaid supplier pool + pending bonds.
+    /// @notice Accrued protocol fee not yet withdrawn by the treasury.
+    function pendingProtocolFees() public view returns (uint256) {
+        return totalProtocolFeesAccrued - totalProtocolFeesWithdrawn;
+    }
+
+    /// @notice USDC the contract owes: unspent buyer deposits + unpaid supplier pool
+    ///         + accrued protocol fees + pending bonds + staker bonds + escrowed yield.
     function totalLiabilities() public view returns (uint256) {
-        return totalDeposits + unpaidSupplierPool() + heldBonds + totalStakerBonds + totalEscrowedYield;
+        return totalDeposits + unpaidSupplierPool() + pendingProtocolFees() + heldBonds + totalStakerBonds + totalEscrowedYield;
     }
 
     /// @notice Sweep unattributable USDC (donations, rounding surplus) to the treasury.

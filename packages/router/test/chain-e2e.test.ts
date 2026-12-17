@@ -180,6 +180,7 @@ before(async () => {
     privateKey: HARDHAT_ACCOUNTS[0].privateKey,
     chainId: 31337,
     challengeWindowSeconds: 30,
+    treasury: treasury.signer.address,
     fundAddresses: [buyer.signer.address, staker.signer.address, treasury.signer.address, demoSigner('chain-e2e-rogue-staker').signer.address],
     logger: () => undefined,
   });
@@ -393,6 +394,9 @@ test('chain e2e: settlement consumes the voucher on-chain and proposes a bonded 
     tx_hash: string | null;
     submitted_on_chain: boolean;
     proofs: Array<{ wallet: string; cumulativeEarned: string; proof: Hex[] }>;
+    buyer_spend_micro: string;
+    protocol_fee_micro: string;
+    supplier_pool_micro: string;
   };
   assert.equal(settled.submitted_on_chain, true, 'settlement must be submitted on-chain');
   assert.ok(settled.tx_hash && settled.tx_hash.startsWith('0x'), `expected a proposeEpoch tx hash, got ${settled.tx_hash}`);
@@ -403,14 +407,31 @@ test('chain e2e: settlement consumes the voucher on-chain and proposes a bonded 
   assert.equal(epoch.merkleRoot.toLowerCase(), settled.merkle_root.toLowerCase());
   assert.equal(epoch.status, 1, 'epoch proposal is pending in the challenge window');
 
-  // The buyer voucher was consumed on-chain: deposit decreased by the consumed cap.
+  // The buyer voucher is an AUTHORIZATION CEILING, not a charge: the contract
+  // debits only the metered cumulative spend (`settleVouchersWithAmounts`)
+  // through the epoch — never the whole 5 USDC cap.
   const consumed = await buyerChain.publicClient.readContract({
     address: manifest.clearinghouse,
     abi: (await import('@credz/shared')).CLEARINGHOUSE_ABI,
     functionName: 'consumedOf',
     args: [buyer.signer.address],
   });
-  assert.equal(consumed, 5_000_000n, 'buyer cumulative spend consumed up to the signed voucher cap');
+  const meteredSpend = settled.buyer_spend_micro ? BigInt(settled.buyer_spend_micro) : 0n;
+  assert.ok(meteredSpend > 0n && meteredSpend <= 5_000_000n, `metered spend ${meteredSpend} must be within the signed ceiling`);
+  assert.equal(consumed, meteredSpend, 'buyer is debited the metered cumulative spend, not the whole voucher cap');
+  assert.ok(consumed < 5_000_000n, 'the voucher cap is a ceiling, never the charge');
+
+  // The 18% protocol fee accrued on-chain and the 82% supplier pool funded claims.
+  const feeBps = await buyerChain.protocolFeeBps();
+  assert.equal(feeBps, 1800n, 'immutable 18% protocol fee');
+  const accrued = await buyerChain.totalProtocolFeesAccrued();
+  const pool = await buyerChain.totalSupplierPoolFunded();
+  assert.equal(accrued + pool, consumed, 'consumed delta splits exactly into 18% fee + 82% supplier pool');
+  assert.equal(accrued, (consumed * 1800n) / 10_000n, 'fee is 18% of consumed volume');
+  assert.equal(pool, consumed - accrued, 'supplier pool is the 82% remainder');
+  // The on-chain supplier pool covers every leaf in the supplier claim tree.
+  const leafTotal = settled.proofs.reduce((s, p) => s + BigInt(p.cumulativeEarned), 0n);
+  assert.ok(leafTotal <= pool, `supplier leaves (${leafTotal}) must fit inside the 82% pool (${pool})`);
 
   // The settlement's Merkle proofs verify locally with the shared leaf encoding.
   for (const p of settled.proofs) {
@@ -595,14 +616,11 @@ test('chain e2e: epoch finalize + supplier claim from the router proof pays USDC
   const epoch = await buyerChain.epochOf(BigInt(epochId));
   assert.equal(epoch.status, 2, 'epoch finalized');
 
-  // The treasury wallet earned its share of the served request → claim it with
-  // the Merkle proof served by the router API. The contract verifies the proof
-  // against the finalized root and pays `cumulativeEarned - withdrawnOf`.
+  // V3: the treasury's 18% is settled ON-CHAIN at voucher consumption — it is
+  // NOT a Merkle leaf (putting it in the supplier tree would double-pay it and
+  // break the 82% pool cap). The treasury withdraws via `withdrawProtocolFees`.
   const tProofRes = await fetch(`${apiUrl}/v1/settlements/${epochId}/proof/${treasury.signer.address}`);
-  assert.equal(tProofRes.status, 200, 'treasury must have a settlement proof');
-  const tp = (await tProofRes.json()) as { cumulative_earned: string; proof: Hex[] };
-  assert.ok(BigInt(tp.cumulative_earned) > 0n, 'treasury earned a positive amount');
-
+  assert.equal(tProofRes.status, 404, 'treasury must NOT appear in the supplier claim tree');
   const treasuryChain = new CredzChainClient({
     rpcUrl,
     chain,
@@ -610,14 +628,49 @@ test('chain e2e: epoch finalize + supplier claim from the router proof pays USDC
     usdc: manifest.usdc,
     privateKey: treasury.privateKey,
   });
+  const pendingFees = await treasuryChain.pendingProtocolFees();
+  assert.ok(pendingFees > 0n, 'the 18% protocol fee accrued to the treasury escrow');
+  // Only the treasury can withdraw the protocol fee; the staker cannot.
+  await assert.rejects(() => stakerChain.withdrawProtocolFees(pendingFees));
   const before = await treasuryChain.usdcBalance();
-  await treasuryChain.claim(BigInt(epochId), BigInt(tp.cumulative_earned), tp.proof);
+  await treasuryChain.withdrawProtocolFees(pendingFees);
   const afterBal = await treasuryChain.usdcBalance();
-  assert.equal(afterBal - before, BigInt(tp.cumulative_earned), 'claim pays exactly the cumulative earned USDC');
-  assert.equal(await treasuryChain.withdrawnOf(), BigInt(tp.cumulative_earned));
+  assert.equal(afterBal - before, pendingFees, 'treasury withdraws exactly the accrued 18% fee');
+  assert.equal(await treasuryChain.pendingProtocolFees(), 0n);
+  // A second withdrawal of the same fees reverts (InsufficientFreeBalance).
+  await assert.rejects(() => treasuryChain.withdrawProtocolFees(1n));
 
+  // A supplier leaf (the minter) claims from the 82% pool with its Merkle proof.
+  const epochRec = (await fetch(`${apiUrl}/v1/settlements/${epochId}`).then((r) => r.json())) as {
+    leaves: Array<{ wallet: string; cumulativeEarned: string }>;
+    proofs: Array<{ wallet: string; cumulativeEarned: string; proof: Hex[] }>;
+  };
+  const supplierLeaf = epochRec.proofs.find((p) => p.wallet.toLowerCase() === minter.signer.address.toLowerCase());
+  assert.ok(supplierLeaf, 'the minter is a supplier leaf in the 82% claim tree');
+  const supplierEarned = BigInt(supplierLeaf!.cumulativeEarned);
+  assert.ok(supplierEarned > 0n, 'minter earned a positive amount');
+  const minterChain = new CredzChainClient({
+    rpcUrl,
+    chain,
+    clearinghouse: manifest.clearinghouse,
+    usdc: manifest.usdc,
+    privateKey: minter.privateKey,
+  });
+  // Fund the minter's gas from the deployer (demo wallets start empty).
+  {
+    const deployer2 = privateKeyToAccount(HARDHAT_ACCOUNTS[0].privateKey);
+    const funder = createWalletClient({ chain, transport: http(rpcUrl), account: deployer2 });
+    const pub2 = createPublicClient({ chain, transport: http(rpcUrl) });
+    const fundTx = await funder.sendTransaction({ to: minter.signer.address, value: 10n ** 19n, chain, account: deployer2 });
+    await pub2.waitForTransactionReceipt({ hash: fundTx });
+  }
+  const sBefore = await minterChain.usdcBalance();
+  await minterChain.claim(BigInt(epochId), supplierEarned, supplierLeaf!.proof);
+  const sAfter = await minterChain.usdcBalance();
+  assert.equal(sAfter - sBefore, supplierEarned, 'supplier claim pays the cumulative earned USDC from the 82% pool');
+  assert.equal(await minterChain.withdrawnOf(), supplierEarned);
   // A second claim for the same cumulative total is rejected (NothingToWithdraw).
-  await assert.rejects(() => treasuryChain.claim(BigInt(epochId), BigInt(tp.cumulative_earned), tp.proof));
+  await assert.rejects(() => minterChain.claim(BigInt(epochId), supplierEarned, supplierLeaf!.proof));
 
   // The staker wallet was slashed on-chain by the TOPLOC test above: claiming
   // its (pre-slash) earnings must be rejected with AlreadySlashed.

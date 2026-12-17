@@ -34,6 +34,16 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import {
   HEADER_VOUCHER,
+  PROTOCOL_FEE_BPS,
+  SUPPLIER_POOL_BPS,
+  REVENUE_SPLIT_BPS,
+  demoSigner,
+  encodeVoucherHeader,
+  signVoucher,
+  verifyZkProofBundle,
+  zkProofTier,
+  recoverDepositAuthSigner,
+  voucherDomain,
   buildCanary,
   buildMerkleTree,
   chatCompletionId,
@@ -66,6 +76,15 @@ export interface ApiServerOptions {
   logger: Logger;
   /** Route path prefix for the OpenAI-compatible surface (default /v1). */
   prefix?: string;
+  /**
+   * Shared secret required on every `/v1/admin/*` route via
+   * `Authorization: Bearer <token>` or `x-credz-admin-token`. When unset the
+   * router falls back to `process.env.CREDZ_ADMIN_TOKEN`; when neither is set
+   * admin routes stay open (dev/test convenience) but log a warning on boot.
+   */
+  adminToken?: string;
+  /** Optional per-IP token bucket for mutating routes (disabled by default). */
+  rateLimit?: { capacity: number; refillPerSecond: number };
 }
 
 export interface ApiServer {
@@ -90,6 +109,68 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
 
   void app.register(cors, { origin: true });
   void app.register(multipart, { limits: { fileSize: 64 * 1024 * 1024, files: 1 } });
+
+  const adminToken = (opts.adminToken ?? process.env.CREDZ_ADMIN_TOKEN ?? '').trim();
+  if (!adminToken) logger.warn('admin routes are unauthenticated — set CREDZ_ADMIN_TOKEN or adminToken in production');
+
+  // Baseline security headers on every response (dependency-free helmet equivalent).
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'no-referrer');
+    reply.header('x-credz-version', '2.3.0');
+    if (!reply.getHeader('content-security-policy')) {
+      reply.header(
+        'content-security-policy',
+        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https:; frame-ancestors 'none'",
+      );
+    }
+    return payload;
+  });
+
+  // Admin authentication: `/v1/admin/*` requires the bearer token when configured.
+  // `?token=` is accepted for dashboard convenience over localhost only.
+  app.addHook('onRequest', async (req, reply) => {
+    const url = req.url ?? '';
+    const isAdmin = url.startsWith('/v1/admin/') || url === '/v1/admin';
+    if (!isAdmin || !adminToken) return;
+    const auth = String(req.headers.authorization ?? '');
+    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const headerToken = String(req.headers['x-credz-admin-token'] ?? '').trim();
+    const supplied = bearer || headerToken;
+    // constant-time compare (length leak tolerated; value comparison is CT)
+    const a = Buffer.from(supplied);
+    const b = Buffer.from(adminToken);
+    let diff = a.length ^ b.length;
+    for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+    if (diff !== 0) {
+      await reply.code(401).send(errorBody('admin authentication required', 'authentication_error', 'admin_unauthorized'));
+    }
+  });
+
+  // Optional token-bucket rate limiter for mutating traffic, keyed by client IP.
+  const rl = opts.rateLimit;
+  const buckets = new Map<string, { tokens: number; last: number }>();
+  if (rl && rl.capacity > 0 && rl.refillPerSecond > 0) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+      if ((req.url ?? '').startsWith('/v1/internal/')) return; // sidecar polling
+      const ip = req.ip ?? 'unknown';
+      const now = Date.now();
+      const b = buckets.get(ip) ?? { tokens: rl.capacity, last: now };
+      const elapsed = (now - b.last) / 1000;
+      b.tokens = Math.min(rl.capacity, b.tokens + elapsed * rl.refillPerSecond);
+      b.last = now;
+      if (b.tokens < 1) {
+        buckets.set(ip, b);
+        await reply.code(429).header('retry-after', '1').send(errorBody('rate limit exceeded', 'rate_limit_error', 'rate_limited'));
+        return;
+      }
+      b.tokens -= 1;
+      buckets.set(ip, b);
+      if (buckets.size > 10_000) buckets.clear();
+    });
+  }
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const str = typeof body === 'string' ? body : body.toString('utf8');
@@ -210,12 +291,43 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   // ---------------------------------------------------------------------
 
   app.post('/v1/deposit', async (req, reply) => {
-    const body = (req.body ?? {}) as { buyer?: string; amount_usdc?: number | string; amount_micro?: number | string };
+    const body = (req.body ?? {}) as {
+      buyer?: string;
+      amount_usdc?: number | string;
+      amount_micro?: number | string;
+      nonce?: number | string;
+      deadline?: number | string;
+      signature?: string;
+    };
     if (!body.buyer || !/^0x[0-9a-fA-F]{40}$/.test(body.buyer)) return sendError(reply, 400, 'buyer (0x address) required');
     let micro = 0n;
     if (body.amount_micro !== undefined) micro = BigInt(body.amount_micro);
     else if (body.amount_usdc !== undefined) micro = BigInt(Math.round(Number(body.amount_usdc) * 1_000_000));
     if (micro <= 0n) return sendError(reply, 400, 'amount_usdc or amount_micro must be > 0');
+    // Optional/production: verify the buyer's EIP-712 DepositAuth signature.
+    // When `requireSignedDeposits` is on (production), a missing/invalid
+    // signature is rejected; otherwise a supplied signature is still verified
+    // so a bad one can never be silently ignored.
+    const signedRequired = (core.config as unknown as { requireSignedDeposits?: boolean }).requireSignedDeposits === true;
+    if (signedRequired || body.signature) {
+      if (!body.signature || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
+        return sendError(reply, 401, 'DepositAuth signature required', 'authentication_error', 'deposit_signature_required');
+      }
+      const deadline = body.deadline !== undefined ? BigInt(body.deadline) : 0n;
+      if (deadline !== 0n && deadline < BigInt(Date.now())) {
+        return sendError(reply, 401, 'DepositAuth signature expired', 'authentication_error', 'deposit_signature_expired');
+      }
+      const nonce = body.nonce !== undefined ? BigInt(body.nonce) : 0n;
+      const domain = voucherDomain(core.chain.chainId, core.chain.verifyingContract);
+      const recovered = await recoverDepositAuthSigner(
+        domain,
+        { buyer: body.buyer as `0x${string}`, amountMicro: micro, nonce, deadline },
+        body.signature as `0x${string}`,
+      );
+      if (!recovered || recovered.toLowerCase() !== body.buyer.toLowerCase()) {
+        return sendError(reply, 401, 'Invalid DepositAuth signature', 'authentication_error', 'deposit_signature_invalid');
+      }
+    }
     const b = core.upsertBuyer(body.buyer as `0x${string}`, micro);
     return { buyer: b.address, deposit_micro: b.depositMicro.toString(), deposit_usdc: microToUsdcString(b.depositMicro), spent_usdc: microToUsdcString(b.spentMicro) };
   });
@@ -334,6 +446,10 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       slashed_nullifiers: rec.slashedNullifiers,
       tx_hash: rec.txHash,
       created_at: rec.createdAt,
+      buyer_spend_micro: rec.buyerSpendMicro?.toString() ?? null,
+      protocol_fee_micro: rec.protocolFeeMicro?.toString() ?? null,
+      supplier_pool_micro: rec.supplierPoolMicro?.toString() ?? null,
+      cumulative_spends: rec.cumulativeSpends ?? null,
     };
   });
 
@@ -374,6 +490,13 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       submitted_on_chain: result.submittedOnChain,
       proofs: result.proofs,
       slashed_nullifiers: result.slashedNullifiers,
+      // V3 protocol fee (18% on-chain escrow) + metered buyer spend snapshot
+      buyer_spend_micro: (result.buyerSpendMicro ?? 0n).toString(),
+      protocol_fee_micro: (result.protocolFeeMicro ?? 0n).toString(),
+      protocol_fee_usdc: microToUsdcString(result.protocolFeeMicro ?? 0n),
+      supplier_pool_micro: (result.supplierPoolMicro ?? 0n).toString(),
+      supplier_pool_usdc: microToUsdcString(result.supplierPoolMicro ?? 0n),
+      cumulative_spends: result.cumulativeSpends ?? {},
     };
   });
 
@@ -425,6 +548,8 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       clearinghouse: chain?.clearinghouse ?? null,
       enclave_registry: chain?.enclaveRegistry ?? null,
       current_epoch: epochId,
+      protocol_fee_bps: PROTOCOL_FEE_BPS,
+      supplier_pool_bps: SUPPLIER_POOL_BPS,
       onchain_epoch: onchainEpoch,
       onchain_epoch_error: epochError,
       latest_local_settlement: latest
@@ -432,6 +557,151 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
         : null,
       latest_onchain_settlement: lastOnchain ?? null,
     };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Dev playground faucet. Signs a voucher header for the deterministic
+  // `buyer-demo` key so the browser playground can send real chat completions
+  // without embedding a wallet. GATED HARD: only reachable when
+  // CREDZ_DEV_FAUCET=1 AND the request arrives from loopback. Production
+  // deployments never set the env var; the route 404s.
+  // ---------------------------------------------------------------------------
+  app.post('/v1/dev/voucher', async (req, reply) => {
+    if (process.env.CREDZ_DEV_FAUCET !== '1') return sendError(reply, 404, 'not found', 'invalid_request_error', 'not_found');
+    const remote = (req.ip ?? '').replace('::ffff:', '');
+    if (!['127.0.0.1', '::1', 'localhost'].includes(remote)) {
+      return sendError(reply, 403, 'dev faucet is loopback-only', 'authentication_error', 'forbidden');
+    }
+    const body = (req.body ?? {}) as { cumulative_usdc?: number | string; cumulative_micro?: number | string; nonce?: number | string };
+    const buyer = demoSigner('buyer-demo');
+    const cumulativeMicro = body.cumulative_micro !== undefined
+      ? BigInt(body.cumulative_micro)
+      : body.cumulative_usdc !== undefined
+        ? BigInt(Math.round(Number(body.cumulative_usdc) * 1_000_000))
+        : 5_000_000n; // $5 default cap matching the seed deposit
+    const nonce = body.nonce !== undefined ? BigInt(body.nonce) : BigInt(Date.now());
+    const domain = voucherDomain(core.chain.chainId, core.chain.verifyingContract);
+    const message = { buyer: buyer.signer.address, epochId: BigInt(epochIdAt()), cumulativeUsdc: cumulativeMicro, nonce };
+    const signature = await signVoucher(buyer.signer, domain, message);
+    const header = encodeVoucherHeader(message, signature);
+    return {
+      buyer: buyer.signer.address,
+      voucher_header: header,
+      cumulative_micro: cumulativeMicro.toString(),
+      nonce: nonce.toString(),
+      epoch_id: message.epochId.toString(),
+      warning: 'loopback-dev only; CREDZ_DEV_FAUCET=1',
+    };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Proof-of-ZK bundle verification — the "proofs of zk" transparency endpoint.
+  // A node/verifier posts a composed ZkProofBundle (TEE attestation + enclave
+  // execution receipt + TOPLOC logit commitment + zkTLS transcript + Sybil
+  // nullifier) and the router performs the offline structural verification,
+  // reporting the evidence tier and the checks still owed to the oracle root.
+  // ---------------------------------------------------------------------------
+  app.post('/v1/proofs/verify', async (req, reply) => {
+    const body = (req.body ?? {}) as { bundle?: unknown };
+    const bundle = (body.bundle ?? body) as Parameters<typeof verifyZkProofBundle>[0];
+    if (!bundle || typeof bundle !== 'object' || !('bundleId' in bundle) || !('taskId' in bundle)) {
+      return sendError(reply, 400, 'expected a ZkProofBundle object ({ bundleId, taskId, ... })', 'invalid_request_error', 'invalid_bundle');
+    }
+    const result = verifyZkProofBundle(bundle);
+    return {
+      object: 'zk_proof_verification',
+      bundle_id: String(bundle.bundleId),
+      task_id: String(bundle.taskId ?? ''),
+      verified: result.ok,
+      tier: result.tier,
+      checked: result.checked,
+      pending: result.pending,
+      errors: result.errors,
+    };
+  });
+
+  // Summary of proof evidence observed by the router: TOPLOC commitments
+  // (count + tier histogram) plus the transparency counters posted since boot.
+  app.get('/v1/proofs/summary', async () => {
+    const audits = core.store.all('SELECT task_id, node_id, profile_id, sampled, passed, max_kl, created_at FROM toploc_audits ORDER BY created_at DESC LIMIT 500') as Array<Record<string, unknown>>;
+    const tiers: Record<string, number> = {};
+    let verified = 0;
+    let sampled = 0;
+    for (const c of audits) {
+      // An audit row is an observed TOPLOC commitment backed by a verified
+      // receipt hash when present; sampled rows were randomly drawn for audit.
+      if (c.sampled) sampled += 1;
+      const t = c.sampled ? (c.passed ? 'toploc' : 'toploc-failed') : 'toploc-unaudited';
+      tiers[t] = (tiers[t] ?? 0) + 1;
+      if (c.passed) verified += 1;
+    }
+    void zkProofTier;
+    return {
+      object: 'zk_proof_summary',
+      components: {
+        tee_attestation: 'attest@credz/attest — Nitro COSE_Sign1 + PCR0 pin',
+        execution_receipt: 'ES384 enclave-signed receipt (request/response digests)',
+        toploc_commitment: 'Fiat-Shamir top-k logprob checkpoints, KL-scored',
+        zktls_transcript: 'notary inclusion proof over provider billing/session endpoint',
+        sybil_nullifier: 'keccak256(provider, providerUserId, salt) burned on slash',
+      },
+      evidence_tiers: {
+        full: 'TEE + TOPLOC + (receipt | transcript)',
+        'tee+toploc': 'TEE + TOPLOC',
+        tee: 'TEE attestation only',
+        toploc: 'TOPLOC commitment only',
+        receipt: 'enclave receipt only',
+        none: 'no evidence attached',
+      },
+      observed: { commitments: audits.length, sampled, verified, tiers },
+      verify_endpoint: 'POST /v1/proofs/verify',
+      honest_note: 'Composed-evidence proof, not a succinct zk-SNARK — see docs/PROOFS.md',
+    };
+  });
+
+  // Protocol fee transparency: the 18% escrow + 82% supplier pool on-chain.
+  app.get('/v1/chain/fees', async () => {
+    const chain = core.config.settlementChain as
+      | {
+          pendingProtocolFees?: () => Promise<bigint>;
+          totalProtocolFeesAccrued?: () => Promise<bigint>;
+          totalProtocolFeesWithdrawn?: () => Promise<bigint>;
+          totalSupplierPoolFunded?: () => Promise<bigint>;
+          treasury?: () => Promise<string>;
+          protocolFeeBps?: () => Promise<bigint>;
+        }
+      | undefined;
+    const base = {
+      fee_bps: PROTOCOL_FEE_BPS,
+      supplier_pool_bps: SUPPLIER_POOL_BPS,
+      offchain: {
+        protocol_fee_earnings_micro: core.ledger.protocolFeeEarnings().toString(),
+        buyer_spend_micro: core.ledger.buyerSpendCumulative().toString(),
+      },
+    };
+    if (!chain?.pendingProtocolFees) return { ...base, on_chain: false };
+    try {
+      const [pending, accrued, withdrawn, pool, treasury, bps] = await Promise.all([
+        chain.pendingProtocolFees(),
+        chain.totalProtocolFeesAccrued ? chain.totalProtocolFeesAccrued() : Promise.resolve(null),
+        chain.totalProtocolFeesWithdrawn ? chain.totalProtocolFeesWithdrawn() : Promise.resolve(null),
+        chain.totalSupplierPoolFunded ? chain.totalSupplierPoolFunded() : Promise.resolve(null),
+        chain.treasury ? chain.treasury() : Promise.resolve(null),
+        chain.protocolFeeBps ? chain.protocolFeeBps() : Promise.resolve(null),
+      ]);
+      return {
+        ...base,
+        on_chain: true,
+        pending_protocol_fees_micro: pending.toString(),
+        total_protocol_fees_accrued_micro: accrued !== null ? accrued.toString() : null,
+        total_protocol_fees_withdrawn_micro: withdrawn !== null ? withdrawn.toString() : null,
+        total_supplier_pool_funded_micro: pool !== null ? pool.toString() : null,
+        treasury: treasury,
+        onchain_fee_bps: bps !== null ? Number(bps) : null,
+      };
+    } catch (err) {
+      return { ...base, on_chain: false, error: (err as Error).message };
+    }
   });
 
   app.get('/v1/chain/epoch/:epochId', async (req, reply) => {
@@ -1030,6 +1300,22 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
             verified_contract: core.chain.verifyingContract,
             latest_onchain_settlement: latestOnchain ?? null,
           };
+        })(),
+        protocol: {
+          fee_bps: PROTOCOL_FEE_BPS,
+          supplier_pool_bps: SUPPLIER_POOL_BPS,
+          fee_model: '18% accrued on-chain at voucher consumption -> treasury withdrawProtocolFees; 82% supplier claim pool',
+          split_bps: { minter: REVENUE_SPLIT_BPS.minter, staker: REVENUE_SPLIT_BPS.staker, audit: REVENUE_SPLIT_BPS.audit, treasury: REVENUE_SPLIT_BPS.treasury },
+        },
+        chain_fees: (() => {
+          const sc = core.config.settlementChain as
+            | {
+                pendingProtocolFees?: () => Promise<bigint>;
+                totalProtocolFeesAccrued?: () => Promise<bigint>;
+                totalSupplierPoolFunded?: () => Promise<bigint>;
+              }
+            | undefined;
+          return sc?.pendingProtocolFees ? { available: true } : { available: false };
         })(),
         code: { version: '2.3.0', url: 'https://github.com/soggybiscuits02/credz.ai' },
       },

@@ -34,6 +34,7 @@ import {
   makeCopilotEngine,
   makeLocalEngine,
   makeMockEngine,
+  makePtuEngine,
   makeOpenAiWebEngine,
   type Engine,
   type EngineContext,
@@ -75,6 +76,8 @@ export interface NodeConfig {
   };
   /** Optional local inference runtime base url (Engine D). */
   localBaseUrl?: string;
+  /** Optional PTU endpoint base url for tunnel-dispatched PTU tasks (Engine E). */
+  ptuBaseUrl?: string;
   /** Simulated residential metadata. */
   region?: string;
   asnType?: 'residential' | 'datacenter' | 'unknown';
@@ -161,6 +164,7 @@ export class StakerNode {
     if (enabled.has('copilot')) this.engines.set('COPILOT', makeCopilotEngine(ctx));
     if (enabled.has('cloud')) this.engines.set('CLOUD_CREDITS', makeCloudCreditsEngine(ctx));
     if (enabled.has('local')) this.engines.set('LOCAL_WEBGPU', makeLocalEngine(ctx, { localBaseUrl: config.localBaseUrl }));
+    if (enabled.has('ptu')) this.engines.set('PTU_SIDECAR', makePtuEngine(ctx, config.ptuBaseUrl ? { baseUrl: config.ptuBaseUrl } : {}));
     // MOCK is always available as a fallback engine for dev/demo.
   }
 

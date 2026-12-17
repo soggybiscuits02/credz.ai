@@ -160,3 +160,43 @@ test('mock engine: aborts promptly', async () => {
   setTimeout(() => ctrl.abort(), 80);
   await assert.rejects(() => p, (e: unknown) => e instanceof EngineError && e.code === 'aborted');
 });
+
+test('ptu engine: PTU_SIDECAR dispatches to the enterprise endpoint with the PTU key', async () => {
+  const { makePtuEngine } = await import('../src/engines/index.js');
+  const { account } = await createAccount('cloud');
+  const engine = makePtuEngine({ endpoints: { openai: base, anthropic: base, copilot: base, cloud: base } });
+  const chunks: string[] = [];
+  let usage = { inputTokens: 0, outputTokens: 0 };
+  const outcome = await engine.execute(
+    task({
+      executionMode: 'PTU_SIDECAR',
+      targetModel: 'gpt-4o',
+      credentials: { apiKey: account.sessionToken, baseUrl: base },
+      compiled: { messages: [{ role: 'user', content: 'PTU hello' }], wrapper: 'OPENAI_NATIVE', stream: true, logprobs: true, topLogprobs: 4 },
+    }),
+    {
+      onChunk: (t) => chunks.push(t),
+      onUsage: (u) => { usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens }; },
+      onMeta: () => {},
+      onLogprobs: () => {},
+    },
+    new AbortController().signal,
+  );
+  assert.ok(chunks.join('').length > 0, 'ptu engine streamed text');
+  assert.ok(usage.inputTokens > 0 && usage.outputTokens > 0, 'ptu engine reported usage');
+  assert.equal(outcome.finishReason, 'stop');
+});
+
+test('ptu engine: reports missing PTU credentials loudly instead of faking', async () => {
+  const { makePtuEngine } = await import('../src/engines/index.js');
+  const engine = makePtuEngine({ endpoints: { openai: base, anthropic: base, copilot: base, cloud: base } });
+  await assert.rejects(
+    () =>
+      engine.execute(
+        task({ executionMode: 'PTU_SIDECAR', targetModel: 'gpt-4o', credentials: {}, compiled: { messages: [{ role: 'user', content: 'x' }], wrapper: 'RAW', stream: true } }),
+        { onChunk: () => {}, onUsage: () => {}, onMeta: () => {} },
+        new AbortController().signal,
+      ),
+    (e: unknown) => e instanceof EngineError && e.code === 'missing_credentials',
+  );
+});

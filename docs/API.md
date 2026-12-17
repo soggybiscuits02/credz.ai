@@ -1,4 +1,4 @@
-# credz.ai HTTP API (V2.3)
+# credz.ai HTTP API (V3 / protocol 2.3.0)
 
 Base URL in dev: `http://localhost:8787` (see `npm run dev`). All amounts in `micro-USDC` strings unless noted. JSON in/out. OpenAI-compatible routes accept any standard SDK.
 
@@ -17,6 +17,14 @@ Optional header:
 | Header | Values | Meaning |
 |---|---|---|
 | `x-credz-confidential` | `1` / `true` | Route only to TEE-attested nodes with the prompt HPKE-sealed to the enclave key. No attested route → `503` (never downgrades to plaintext). |
+
+### Security (V3)
+
+- **Admin routes** (`/v1/admin/*`) require `Authorization: Bearer <token>` or `x-credz-admin-token: <token>`, compared in constant time. The token comes from the `adminToken` option to `createApiServer` or `process.env.CREDZ_ADMIN_TOKEN`. When neither is set the routes stay open (dev/test) and the router logs a warning on boot. Failure: `401` `{ "error": { "type": "authentication_error" } }`.
+- **Security headers** on every response: `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`, a `content-security-policy`, and `x-credz-version: 2.3.0`.
+- **Rate limiting** — opt-in per-IP token bucket passed as `rateLimit: { capacity, refillPerSecond }`; applies to mutating methods (not GET/HEAD/OPTIONS and not `/v1/internal/*`). Exceeding returns `429` `{ "error": { "type": "rate_limit_error", "code": "rate_limited" } }`.
+- **Signed deposits** — with `requireSignedDeposits: true` on `RouterCore`, `POST /v1/deposit` requires an EIP-712 `DepositAuth { buyer, amountMicro, nonce, deadline }` signature (domain `CredzClearinghouse` / version `1` / chain id / clearinghouse address). Errors: `401` `deposit_signature_required`, `deposit_signature_expired`, `deposit_signature_invalid`. A supplied signature is always verified even when not required.
+- **Dev faucet** — `POST /v1/dev/voucher` (devnet playground) only answers when `CREDZ_DEV_FAUCET=1` **and** the request is from loopback (`127.0.0.1` / `::1`); otherwise `404`. It signs a spend voucher for the deterministic `buyer-demo` address.
 
 ---
 
@@ -60,6 +68,14 @@ Legacy prompt→chat shim (`{model, prompt, max_tokens, temperature, stream}`).
 | `GET` | `/v1/batches/:id/error_output` | JSONL errors file. |
 
 ---
+
+
+### `POST /v1/deposit`
+
+Body: `{ "buyer": "0x…", "amount_usdc" | "amount_micro": …, "nonce"?, "deadline"?, "signature"? }`.
+With `requireSignedDeposits: true` (or whenever `signature` is supplied) the EIP-712 `DepositAuth`
+signature is verified; `deadline` is a unix-ms timestamp and is rejected if in the past.
+Response: `{ buyer, deposit_micro, deposit_usdc, spent_usdc }`.
 
 ## Buyer accounting
 
@@ -257,6 +273,48 @@ Aggregate for the UI: `epoch_id`, `stats`, `economy`, `nodes`, `sessions`, `rece
 | `POST` | `/v1/admin/chain/slash` | `{wallet, nullifier?}` — owner `slash(wallet, nullifier)`. |
 | `POST` | `/v1/admin/chain/slash-toploc` | `{wallet, receipt_hash, divergence_kl, min_kl?}` — seize a staker bond on a TOPLOC divergence receipt. |
 
+### V3: protocol fee transparency
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/chain/fees` | The immutable 18/82 split and live escrow. Returns `{ fee_bps, supplier_pool_bps, offchain: { protocol_fee_earnings_micro, buyer_spend_micro }, on_chain, pending_protocol_fees_micro?, total_protocol_fees_accrued_micro?, total_protocol_fees_withdrawn_micro?, total_supplier_pool_funded_micro?, treasury?, onchain_fee_bps?, error? }`. When no settlement chain is wired (or the call fails) `on_chain` is `false` and the on-chain fields are omitted (or `error` is set). |
+| `GET` | `/v1/chain` | Now also includes `protocol_fee_bps: 1800` and `supplier_pool_bps: 8200`. |
+| `GET` | `/v1/dashboard` | Now includes `v2.protocol: { fee_bps, supplier_pool_bps, fee_model, split_bps: { minter, staker, audit, treasury } }` and `v2.chain_fees: { available }`. |
+
+`GET /v1/settlements/:epoch` and `POST /v1/admin/settlement/run` expose the per-epoch fee accounting:
+`buyer_spend_micro`, `protocol_fee_micro`, `supplier_pool_micro`, `cumulative_spends`.
+
+### V3: proof-of-zk bundle verification
+
+#### `POST /v1/proofs/verify`
+
+Body: `{ "bundle": ZkProofBundle }` (or the bundle at the top level). A `ZkProofBundle` is
+`{ v: 1, bundleId, taskId, nodeId, wallet, model, promptHash, outputHash, tee?, receipt?, toploc?, transcript?, nullifier?, issuedAtMs }`
+(see `docs/PROOFS.md`). The router runs offline structural verification and returns:
+
+```json
+{
+  "object": "zk_proof_verification",
+  "bundle_id": "0x…",
+  "task_id": "tsk_…",
+  "verified": true,
+  "tier": "tee",
+  "checked": { "tee": true, "receipt": false, "toploc": false, "transcript": false, "nullifier": true },
+  "pending": ["verify TEE attestation root chain + PCR0 pin + nonce binding …"],
+  "errors": []
+}
+```
+
+- `verified` is the **structural** result only; `pending[]` lists the network-dependent checks still owed.
+- A tampered bundle returns HTTP `200` with `verified: false` and a non-empty `errors[]`.
+- A body without `bundleId`/`taskId` returns `400` `invalid_bundle`.
+- `tier` ∈ `full | tee+toploc | tee | toploc | receipt | none`, computed from which evidences are present.
+
+#### `GET /v1/proofs/summary`
+
+Returns `{ object: "zk_proof_summary", components: {…}, evidence_tiers: {…}, observed: { commitments, sampled, verified, tiers }, verify_endpoint, honest_note }`.
+`observed` is derived from the `toploc_audits` table.
+
 ### On-chain settlement status (V2.3)
 
 | Method | Path | Description |
@@ -275,7 +333,7 @@ carries `submitted_on_chain` and the propose tx hash. Suppliers claim with
 
 ### Dashboard (`GET /v1/dashboard`)
 
-Adds `v2.chain`: `{ configured, on_chain, chain_id, clearinghouse, enclave_registry, verified_contract, latest_onchain_settlement }`.
+Adds `v2.chain`: `{ configured, on_chain, chain_id, clearinghouse, enclave_registry, verified_contract, latest_onchain_settlement }`, `v2.protocol` (18/82 split + `split_bps`), and `v2.chain_fees: { available }`.
 
 ---
 

@@ -270,6 +270,72 @@ export class CredzChainClient {
     });
   }
 
+  // ---- V3 protocol-fee escrow ------------------------------------------------
+
+  /** Immutable protocol fee rate in bps (18% = 1800 on the deployed contract). */
+  async protocolFeeBps(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'PROTOCOL_FEE_BPS', args: [] });
+  }
+
+  /** Fee escrow owed to the treasury (18% of consumed voucher volume) not yet withdrawn. */
+  async pendingProtocolFees(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'pendingProtocolFees', args: [] });
+  }
+
+  /** Cumulative protocol fees accrued (lifetime). */
+  async totalProtocolFeesAccrued(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalProtocolFeesAccrued', args: [] });
+  }
+
+  /** Cumulative protocol fees withdrawn by the treasury (lifetime). */
+  async totalProtocolFeesWithdrawn(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalProtocolFeesWithdrawn', args: [] });
+  }
+
+  /** The 82% supplier claim pool funded by consumed vouchers. */
+  async totalSupplierPoolFunded(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'totalSupplierPoolFunded', args: [] });
+  }
+
+  /** Treasury address (the ONLY account allowed to withdraw protocol fees). */
+  async treasury(): Promise<Address> {
+    return this.publicClient.readContract({ address: this.clearinghouse, abi: CLEARINGHOUSE_ABI, functionName: 'treasury', args: [] });
+  }
+
+  /**
+   * Withdraw accrued protocol fees to the treasury. Only the treasury account
+   * can call this on-chain; other accounts revert `NotAuthorized`.
+   */
+  async withdrawProtocolFees(amount: bigint): Promise<Hex> {
+    return this.walletClient.writeContract({
+      address: this.clearinghouse,
+      abi: CLEARINGHOUSE_ABI,
+      functionName: 'withdrawProtocolFees',
+      args: [amount],
+      chain: this.chain,
+      account: this.account,
+    });
+  }
+
+  /**
+   * Consume buyer vouchers with METERED cumulative spends (debits only what was
+   * spent, bounded by the signed voucher caps) — the router's production path.
+   */
+  async settleVouchersWithAmounts(
+    vouchers: Array<{ buyer: Address; epochId: bigint; cumulativeUsdc: bigint; nonce: bigint }>,
+    signatures: Hex[],
+    cumulativeSpends: bigint[],
+  ): Promise<Hex> {
+    return this.walletClient.writeContract({
+      address: this.clearinghouse,
+      abi: CLEARINGHOUSE_ABI,
+      functionName: 'settleVouchersWithAmounts',
+      args: [vouchers, signatures, cumulativeSpends],
+      chain: this.chain,
+      account: this.account,
+    });
+  }
+
   /** Decode `EpochProposed` logs for an epoch (helper for indexers). */
   async epochProposedEvents(fromBlock = 0n): Promise<Array<{ epochId: bigint; merkleRoot: Hex; totalAmount: bigint; proposer: Address }>> {
     const logs = await this.publicClient.getLogs({

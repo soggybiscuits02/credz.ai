@@ -26,16 +26,24 @@ describe("CredzClearinghouse", function () {
     return signer.signTypedData(domain, types, voucher);
   }
 
-  // Buyer deposits `amount` and the settler consumes a voucher for exactly that amount.
+  // Buyer deposits `gross` and the settler consumes a voucher for exactly that amount.
   let buyerNonce = 0n;
   let buyerCumulative = 0n;
-  async function fundPoolViaVoucher(amount) {
+  async function fundPoolViaVoucher(gross) {
     buyerNonce += 1n;
-    buyerCumulative += amount;
+    buyerCumulative += gross;
     const v = { buyer: buyer.address, epochId: 1n, cumulativeUsdc: buyerCumulative, nonce: buyerNonce };
     const sig = await signVoucher(buyer, v);
-    await (await clearing.connect(buyer).deposit(amount)).wait();
+    await (await clearing.connect(buyer).deposit(gross)).wait();
     await (await clearing.connect(settler).settleVouchers([v], [sig])).wait();
+  }
+  // Gross-up so the 82% supplier pool receives at least `poolAmount` after the 18% fee.
+  // fee = floor(gross * 1800 / 10000); pool = gross - fee >= poolAmount
+  async function fundSupplierPool(poolAmount) {
+    let gross = (poolAmount * 10_000n + 8_199n) / 8_200n;
+    while (gross - (gross * 1_800n) / 10_000n < poolAmount) gross += 1n;
+    await fundPoolViaVoucher(gross);
+    return gross;
   }
 
   beforeEach(async function () {
@@ -237,9 +245,12 @@ describe("CredzClearinghouse", function () {
       expect(await clearing.heldBonds()).to.equal(0n);
 
       // Real money path: buyer deposits and authorizes the epoch's total payout via a voucher.
+      // The pool is grossed up so the 82% supplier pool covers the full payout after the 18% fee.
       const totalPayout = USDC(55) + 12_345_678n + 999_999_999n + 7n;
-      await fundPoolViaVoucher(totalPayout);
-      expect(await clearing.totalConsumed()).to.equal(totalPayout);
+      const grossFunded = await fundSupplierPool(totalPayout);
+      expect(await clearing.totalConsumed()).to.equal(grossFunded);
+      expect(await clearing.totalSupplierPoolFunded()).to.be.greaterThanOrEqual(totalPayout);
+      expect(await clearing.totalProtocolFeesAccrued()).to.equal(grossFunded - (await clearing.totalSupplierPoolFunded()));
 
       // Claims for every fixture wallet: wallets 0,1,3,4 are non-zero
       for (let i = 0; i < 5; i++) {
@@ -318,7 +329,7 @@ describe("CredzClearinghouse", function () {
       const lA = leaf(supplierA.address, USDC(10));
       const lB = leaf(supplierB.address, USDC(20));
       const rootAB = pair(lA, lB);
-      await fundPoolViaVoucher(USDC(30));
+      await fundSupplierPool(USDC(30));
       await (await clearing.connect(settler).proposeEpoch(3, rootAB, USDC(30))).wait();
       await ethers.provider.send("evm_increaseTime", [3601]);
       await ethers.provider.send("evm_mine", []);
@@ -350,7 +361,7 @@ describe("CredzClearinghouse", function () {
     it("incremental cumulative claims only pay the delta across epochs", async function () {
       const pair = (a, b) => (a.toLowerCase() <= b.toLowerCase() ? ethers.keccak256(ethers.concat([a, b])) : ethers.keccak256(ethers.concat([b, a])));
       const leaf = (wallet, amt) => ethers.keccak256(ethers.concat([ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [wallet, amt]))]));
-      await fundPoolViaVoucher(USDC(16));
+      await fundSupplierPool(USDC(16));
       // Epoch 1: cumulative 10 for supplierA
       const root1 = leaf(supplierA.address, USDC(10));
       await (await clearing.connect(settler).proposeEpoch(11, root1, USDC(10))).wait();
@@ -376,6 +387,8 @@ describe("CredzClearinghouse", function () {
       // Buyer deposits 100 but only authorizes 10 via voucher.
       await fundPoolViaVoucher(USDC(10));
       await (await clearing.connect(buyer).deposit(USDC(90))).wait();
+      // Supplier pool is 82% of 10 = 8.2; a 50 payout is impossible to fund.
+      expect(await clearing.totalSupplierPoolFunded()).to.equal(USDC(8) + 200_000n);
       // Settler proposes a root promising supplierA 50 (more than consumed pool of 10).
       const leaf = (wallet, amt) => ethers.keccak256(ethers.concat([ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [wallet, amt]))]));
       await (await clearing.connect(settler).proposeEpoch(31, leaf(supplierA.address, USDC(50)), USDC(50))).wait();
@@ -399,5 +412,169 @@ describe("CredzClearinghouse", function () {
       expect(ep.status).to.equal(3n);
       expect(ep.proposer).to.equal(settler.address);
     });
+  });
+});
+
+describe("CredzClearinghouse V3 18% protocol fee escrow", function () {
+  let usdc, clearing, owner, treasury, settler, buyer, supplierA, other, chainId, domain;
+  const TYPES = {
+    SpendVoucher: [
+      { name: "buyer", type: "address" },
+      { name: "epochId", type: "uint256" },
+      { name: "cumulativeUsdc", type: "uint256" },
+      { name: "nonce", type: "uint256" },
+    ],
+  };
+  const sign = (signer, v) => signer.signTypedData(domain, TYPES, v);
+  const leaf = (wallet, amt) =>
+    ethers.keccak256(ethers.concat([ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["address", "uint256"], [wallet, amt]))]));
+
+  beforeEach(async function () {
+    [owner, treasury, settler, buyer, supplierA, other] = await ethers.getSigners();
+    const MockUSDC = await ethers.getContractFactory("MockUSDC");
+    usdc = await MockUSDC.deploy();
+    await usdc.waitForDeployment();
+    const Clearing = await ethers.getContractFactory("CredzClearinghouse");
+    clearing = await Clearing.deploy(await usdc.getAddress(), treasury.address, USDC(5), 3600);
+    await clearing.waitForDeployment();
+    await (await clearing.setSettler(settler.address)).wait();
+    for (const s of [owner, treasury, settler, buyer, supplierA, other]) {
+      await (await usdc.mint(s.address, USDC(100_000))).wait();
+      await (await usdc.connect(s).approve(await clearing.getAddress(), ethers.MaxUint256)).wait();
+    }
+    chainId = (await ethers.provider.getNetwork()).chainId;
+    domain = { name: "CredzClearinghouse", version: "1", chainId, verifyingContract: await clearing.getAddress() };
+  });
+
+  it("exposes the immutable 18% protocol fee constants (no admin can change them)", async function () {
+    expect(await clearing.PROTOCOL_FEE_BPS()).to.equal(1800n);
+    expect(await clearing.BPS()).to.equal(10_000n);
+    expect(await clearing.SUPPLIER_POOL_BPS()).to.equal(8200n);
+    // No setter exists for the fee: a call to setProtocolFeeBps hits no function.
+    expect(clearing.setProtocolFeeBps).to.equal(undefined);
+    expect(clearing.setProtocolFee).to.equal(undefined);
+  });
+
+  it("settleVouchers splits 18% to treasury fee accrual and 82% to the supplier pool", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    const v = { buyer: buyer.address, epochId: 1n, cumulativeUsdc: USDC(100), nonce: 1n };
+    const sig = await sign(buyer, v);
+    await expect(clearing.connect(settler).settleVouchers([v], [sig]))
+      .to.emit(clearing, "VoucherConsumed").withArgs(buyer.address, 1n, USDC(100), 1n)
+      .and.to.emit(clearing, "ProtocolFeeAccrued").withArgs(1n, USDC(18), USDC(82));
+    expect(await clearing.totalConsumed()).to.equal(USDC(100));
+    expect(await clearing.totalProtocolFeesAccrued()).to.equal(USDC(18));
+    expect(await clearing.totalSupplierPoolFunded()).to.equal(USDC(82));
+    expect(await clearing.pendingProtocolFees()).to.equal(USDC(18));
+    expect(await clearing.totalDeposits()).to.equal(0n);
+  });
+
+  it("fees accrue only to the treasury: settler/owner/other cannot withdraw them", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    const v = { buyer: buyer.address, epochId: 1n, cumulativeUsdc: USDC(100), nonce: 1n };
+    await (await clearing.connect(settler).settleVouchers([v], [await sign(buyer, v)])).wait();
+
+    await expect(clearing.connect(settler).withdrawProtocolFees(USDC(18))).to.be.revertedWithCustomError(clearing, "NotAuthorized");
+    await expect(clearing.connect(owner).withdrawProtocolFees(USDC(18))).to.be.revertedWithCustomError(clearing, "NotAuthorized");
+    await expect(clearing.connect(other).withdrawProtocolFees(USDC(18))).to.be.revertedWithCustomError(clearing, "NotAuthorized");
+    // Treasury can withdraw — but never more than accrued.
+    await expect(clearing.connect(treasury).withdrawProtocolFees(USDC(19))).to.be.revertedWithCustomError(clearing, "InsufficientFreeBalance");
+    await expect(clearing.connect(treasury).withdrawProtocolFees(0)).to.be.revertedWithCustomError(clearing, "ZeroAmount");
+    const before = await usdc.balanceOf(treasury.address);
+    await expect(clearing.connect(treasury).withdrawProtocolFees(USDC(18)))
+      .to.emit(clearing, "ProtocolFeesWithdrawn").withArgs(treasury.address, USDC(18));
+    expect((await usdc.balanceOf(treasury.address)) - before).to.equal(USDC(18));
+    expect(await clearing.pendingProtocolFees()).to.equal(0n);
+    expect(await clearing.totalProtocolFeesWithdrawn()).to.equal(USDC(18));
+    // A second withdrawal of the same fees reverts.
+    await expect(clearing.connect(treasury).withdrawProtocolFees(USDC(1))).to.be.revertedWithCustomError(clearing, "InsufficientFreeBalance");
+  });
+
+  it("supplier claims can never touch the 18% fee (pool cap is exactly the 82% share)", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    const v = { buyer: buyer.address, epochId: 1n, cumulativeUsdc: USDC(100), nonce: 1n };
+    await (await clearing.connect(settler).settleVouchers([v], [await sign(buyer, v)])).wait();
+    // A malicious/compromised proposer posts a root promising supplierA the entire 100.
+    await (await clearing.connect(settler).proposeEpoch(5, leaf(supplierA.address, USDC(100)), USDC(100))).wait();
+    await ethers.provider.send("evm_increaseTime", [3601]);
+    await ethers.provider.send("evm_mine", []);
+    await (await clearing.finalizeEpoch(5)).wait();
+    // 100 > 82 pool → InsufficientSettlementPool. The 18% fee is untouchable.
+    await expect(clearing.connect(supplierA).claim(5, USDC(100), [])).to.be.revertedWithCustomError(clearing, "InsufficientSettlementPool");
+    // The treasury's 18% is still withdrawable in full.
+    const before = await usdc.balanceOf(treasury.address);
+    await closing_withdraw();
+    async function closing_withdraw() {
+      await clearing.connect(treasury).withdrawProtocolFees(USDC(18));
+    }
+    expect((await usdc.balanceOf(treasury.address)) - before).to.equal(USDC(18));
+    // A claim exactly equal to the 82% pool succeeds.
+    await (await clearing.connect(settler).proposeEpoch(6, leaf(supplierA.address, USDC(82)), USDC(82))).wait();
+    await ethers.provider.send("evm_increaseTime", [3601]);
+    await ethers.provider.send("evm_mine", []);
+    await (await clearing.finalizeEpoch(6)).wait();
+    await expect(clearing.connect(supplierA).claim(6, USDC(82), [])).to.emit(clearing, "SupplierPaid").withArgs(supplierA.address, 6n, USDC(82));
+  });
+
+  it("settleVouchersWithAmounts debits only the metered spend, never the whole voucher cap", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    // Buyer signs a $100 ceiling but only actually spent $12.
+    const v = { buyer: buyer.address, epochId: 2n, cumulativeUsdc: USDC(100), nonce: 1n };
+    const sig = await sign(buyer, v);
+    await (await clearing.connect(settler).settleVouchersWithAmounts([v], [sig], [USDC(12)])).wait();
+    expect(await clearing.consumedOf(buyer.address)).to.equal(USDC(12));
+    expect(await clearing.totalConsumed()).to.equal(USDC(12));
+    expect(await clearing.totalProtocolFeesAccrued()).to.equal((USDC(12) * 1800n) / 10_000n);
+    expect(await clearing.totalSupplierPoolFunded()).to.equal(USDC(12) - (USDC(12) * 1800n) / 10_000n);
+    // 88 USDC of the buyer's deposit is still withdrawable (never over-charged).
+    await expect(clearing.connect(buyer).withdrawDeposit(USDC(88))).to.not.be.reverted;
+    expect(await clearing.depositOf(buyer.address)).to.equal(USDC(12));
+  });
+
+  it("settleVouchersWithAmounts rejects a metered spend above the signed voucher cap", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    const v = { buyer: buyer.address, epochId: 2n, cumulativeUsdc: USDC(10), nonce: 1n };
+    const sig = await sign(buyer, v);
+    await expect(clearing.connect(settler).settleVouchersWithAmounts([v], [sig], [USDC(11)]))
+      .to.be.revertedWithCustomError(clearing, "ExceedsVoucherCap");
+    // Length mismatch reverts too.
+    await expect(clearing.connect(settler).settleVouchersWithAmounts([v], [sig], [])).to.be.revertedWithCustomError(clearing, "InvalidVoucher");
+    // A valid metered spend <= cap succeeds.
+    await expect(clearing.connect(settler).settleVouchersWithAmounts([v], [sig], [USDC(10)])).to.not.be.reverted;
+  });
+
+  it("dust conservation: fee + pool == consumed delta for every amount (floor per delta, dust to pool)", async function () {
+    let cumulative = 0n;
+    let nonce = 0n;
+    let consumed = 0n;
+    let expectedFee = 0n;
+    for (const delta of [1n, 7n, 999n, 12_345n, 333_333n]) {
+      cumulative += delta;
+      nonce += 1n;
+      const v = { buyer: buyer.address, epochId: 3n, cumulativeUsdc: cumulative, nonce };
+      const sig = await sign(buyer, v);
+      await (await clearing.connect(buyer).deposit(delta)).wait();
+      await (await clearing.connect(settler).settleVouchers([v], [sig])).wait();
+      consumed += delta;
+      expectedFee += (delta * 1800n) / 10_000n; // fee floors per consumed delta
+      const fee = await clearing.totalProtocolFeesAccrued();
+      const pool = await clearing.totalSupplierPoolFunded();
+      expect(fee + pool).to.equal(consumed); // exact conservation, no dust loss
+      expect(fee).to.equal(expectedFee);
+      expect(pool).to.equal(consumed - expectedFee);
+    }
+  });
+
+  it("totalLiabilities includes accrued protocol fees so sweep cannot touch them", async function () {
+    await (await clearing.connect(buyer).deposit(USDC(100))).wait();
+    const v = { buyer: buyer.address, epochId: 1n, cumulativeUsdc: USDC(100), nonce: 1n };
+    await (await clearing.connect(settler).settleVouchers([v], [await sign(buyer, v)])).wait();
+    expect(await clearing.totalLiabilities()).to.equal(USDC(100)); // 82 pool + 18 fee
+    await expect(clearing.sweep(1n)).to.be.revertedWithCustomError(clearing, "InsufficientFreeBalance");
+    // A donation is free balance and sweepable; fee + pool remain untouched.
+    await (await usdc.mint(await clearing.getAddress(), USDC(2))).wait();
+    await expect(clearing.sweep(USDC(2))).to.emit(clearing, "Settled");
+    expect(await clearing.totalProtocolFeesAccrued()).to.equal(USDC(18));
+    expect(await clearing.totalSupplierPoolFunded()).to.equal(USDC(82));
   });
 });

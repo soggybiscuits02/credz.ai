@@ -301,6 +301,66 @@ export async function verifyVoucherSignature(
   }
 }
 
+// ---------------------------------------------------------------------------
+// EIP-712 DepositAuth (buyer → router deposit authorization)
+//
+// `/v1/deposit` credits a buyer's off-chain balance. In production the router
+// MUST NOT let an arbitrary caller mint someone else's deposit, so the deposit
+// request carries an EIP-712 signature from the buyer over the exact
+// `{ buyer, amountMicro, nonce, deadline }`. The signature shares the
+// CredzClearinghouse domain (same verifyingContract) under a distinct type.
+// ---------------------------------------------------------------------------
+
+export const DEPOSIT_AUTH_TYPES = {
+  DepositAuth: [
+    { name: 'buyer', type: 'address' },
+    { name: 'amountMicro', type: 'uint256' },
+    { name: 'nonce', type: 'uint256' },
+    { name: 'deadline', type: 'uint256' },
+  ],
+} as const;
+
+export interface DepositAuthMessage {
+  buyer: Address;
+  amountMicro: bigint;
+  nonce: bigint;
+  deadline: bigint;
+}
+
+export async function signDepositAuth(
+  signer: Signer,
+  domain: VoucherDomain,
+  message: DepositAuthMessage,
+): Promise<Hex> {
+  const { signTypedData } = await import('viem/accounts');
+  void signTypedData;
+  return signer.signTypedData({
+    domain,
+    types: DEPOSIT_AUTH_TYPES as never,
+    primaryType: 'DepositAuth' as never,
+    message: message as never,
+  });
+}
+
+export async function recoverDepositAuthSigner(
+  domain: VoucherDomain,
+  message: DepositAuthMessage,
+  signature: Hex,
+): Promise<Address | null> {
+  try {
+    const { recoverTypedDataAddress } = await import('viem');
+    return await recoverTypedDataAddress({
+      domain,
+      types: DEPOSIT_AUTH_TYPES,
+      primaryType: 'DepositAuth',
+      message,
+      signature,
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Serialize a voucher + signature for the X-Credz-Voucher header. */
 export function encodeVoucherHeader(message: SpendVoucherMessage, signature: Hex): string {
   const payload = {

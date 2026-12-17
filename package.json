@@ -17,14 +17,16 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "npm run test:unit && npm run test:contracts",
+    "test": "npm run test:unit && npm run test:contracts && npm run test:extension",
     "test:unit": "node --disable-warning=ExperimentalWarning --import tsx --test packages/shared/test/*.test.ts packages/attest/test/*.test.ts packages/tunnel/test/*.test.ts packages/node/test/*.test.ts packages/mock-provider/test/*.test.ts packages/notary/test/*.test.ts packages/sdk/test/*.test.ts packages/router/test/*.test.ts",
     "test:contracts": "cd packages/contracts && npx hardhat test",
     "compile:contracts": "cd packages/contracts && npx hardhat compile",
     "dev": "node --disable-warning=ExperimentalWarning --import tsx scripts/dev.ts",
     "seed": "node --disable-warning=ExperimentalWarning --import tsx scripts/seed-demo.ts",
     "smoke": "node --disable-warning=ExperimentalWarning --import tsx scripts/smoke.ts",
-    "deploy": "node --disable-warning=ExperimentalWarning --import tsx scripts/deploy.ts"
+    "deploy": "node --disable-warning=ExperimentalWarning --import tsx scripts/deploy.ts",
+    "test:extension": "node --test packages/extension/test/connector.test.mjs",
+    "extension:zip": "node scripts/pack-extension.mjs"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",
