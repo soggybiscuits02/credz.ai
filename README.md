@@ -319,6 +319,7 @@ Build the zip with `npm run extension:zip` (`→ packages/extension/dist/credz-s
 | [`docs/MATH.md`](docs/MATH.md) | Pricing, 18/82 split, unit economics, cascade rule, TOPLOC/KL, audit probability, Merkle/nullifiers, voucher metering. |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Phase-0 benchmark gates, reference runs, report schema, test matrix, cost model. |
 | [`docs/SETUP.md`](docs/SETUP.md) | Install, devnet, deployment, nodes, extension, env vars, production hardening, troubleshooting. |
+| [`docs/WHY_V1_DOESNT_WORK.md`](docs/WHY_V1_DOESNT_WORK.md) | Why the OAuth-token → API-credits conversion doesn't exist: two isolated billing systems, the missing primitive, and why session routing was ruled out. |
 | [`packages/extension/README.md`](packages/extension/README.md) | MV3 extension architecture, config, protocol, compliance. |
 
 ## Repository layout
@@ -339,7 +340,7 @@ packages/
   extension/     Manifest V3 browser seller node (pull-only connector), popup, tests
   web/public/    live single-page dashboard
 scripts/         dev.ts, smoke.ts, bench-phase0.ts, deploy.ts, seed-demo.ts, seed-helpers.ts, pack-extension.mjs
-docs/            LITPAPER, ARCHITECTURE, API, SECURITY, PROOFS, MATH, BENCHMARKS, SETUP
+docs/            LITPAPER, ARCHITECTURE, API, SECURITY, PROOFS, MATH, BENCHMARKS, SETUP, WHY_V1_DOESNT_WORK
 ```
 
 ## License
