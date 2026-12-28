@@ -1,8 +1,7 @@
 # credz.ai
 
-**Consumer AI subscriptions are priced at flat rates ($10–$20/month) that yield $200–$600 of raw API token value under heavy usage. This project documents the engineering architecture to bridge that gap: an OAuth-based session router that translates standard API requests into consumer web sessions, with on-chain Merkle-drop settlement for micropayments. It is a technical proof-of-concept demonstrating the feasibility of subscription-to-API arbitrage, not a commercial product — provider Terms of Service prohibit account sharing and automated access, and the limitations are documented honestly alongside the architecture.
-
-
+**Consumer AI subscriptions are priced at flat rates ($10–$20/month) that yield $200–$600 of raw API token value under heavy usage. This project documents the engineering architecture to bridge that gap: an OAuth-based session router that translates standard API requests into consumer web sessions, with on-chain Merkle-drop settlement for micropayments. It is a technical proof-of-concept demonstrating the feasibility of subscription-to-API arbitrage, not a commercial product — provider Terms of Service prohibit account sharing and automated access, and the limitations are documented honestly alongside the architecture.**
+---
 
 <p>
   <img alt="protocol" src="https://img.shields.io/badge/protocol-v2.3.0-111827" />
