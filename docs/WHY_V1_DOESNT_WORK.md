@@ -60,7 +60,59 @@ databases, different rate-limit systems, different teams.
 
 ---
 
-## 3. What an OAuth token actually gives you
+## 3. The cryptographic barrier: audience and scope isolation
+
+Bridging two independent authorization domains requires either **shared cryptographic
+authority** or **explicit protocol support from the upstream provider**. Without provider
+cooperation, creating a true "bridge" between consumer flat-rate subscriptions and metered
+API tokens is structurally impossible.
+
+Consumer OAuth tokens are cryptographically signed (typically RS256/ES256) by the provider's
+authorization server with specific, non-transferable claims:
+
+- **`aud` (Audience)**: restricted to the web client domain (e.g., `https://chatgpt.com`).
+- **`scope`**: restricted to user-interactive actions (e.g., reading/writing the user's own
+  conversation tree).
+
+Because the private signing keys belong exclusively to the provider, an intermediary cannot
+re-sign, expand the scope of, or re-target a consumer token to make it acceptable to the
+developer platform API gateway (`https://api.openai.com`), which requires completely
+different authentication headers and scopes.
+
+```
+┌─────────────────────────────────┐        ┌─────────────────────────────────┐
+│     CONSUMER IDENTITY REALM     │        │      DEVELOPER INFERENCE REALM  │
+├─────────────────────────────────┤        ├─────────────────────────────────┤
+│ Auth: OAuth 2.0 / Session JWTs  │   ≠    │ Auth: Provisioned API Keys      │
+│ Audience: chatgpt.com           │        │ Audience: api.openai.com        │
+│ Scope: Interactive Web UI       │        │ Scope: Metered /v1/completions  │
+│ State: Stateful User Profile    │        │ State: Stateless Token Ledger   │
+└─────────────────────────────────┘        └─────────────────────────────────┘
+                 ▲                                          ▲
+                 │                                          │
+                 └──────────────[ NO ROUTE ]────────────────┘
+                      (Cryptographically isolated domains)
+```
+
+---
+
+## 4. Stateless metering vs. stateful conversation engines
+
+- **API endpoints (`/v1/chat/completions`)** connect directly to stateless inference routers.
+  Every request is independently authorized, metered against a credit ledger, and billed
+  per token.
+- **Consumer endpoints** connect to a stateful orchestration layer that handles user
+  history, conversational context, safety moderation, and rolling human-scale rate limits.
+
+Any system attempting to simulate an API on top of the consumer layer is inherently an
+**unauthorized proxy**, not a protocol bridge. Because the upstream provider continuously
+alters internal schemas, challenge tokens (proof-of-work puzzles), and behavioral
+fingerprinting on the consumer layer to protect infrastructure capacity, any non-standard
+proxy inevitably degrades and breaks.
+
+---
+
+## 5. What an OAuth token actually gives you
 
 When a seller logs in via OAuth, you get:
 
@@ -83,7 +135,7 @@ have?", because the subscription system doesn't track API credit at all.
 
 ---
 
-## 4. The only possible path — and why it was ruled out
+## 6. The only possible path — and why it was ruled out
 
 The only thing the token lets you do is **act as that user on the consumer web interface**.
 So the only conceivable "conversion" is session routing:
@@ -113,7 +165,7 @@ credits isolated precisely to prevent this arbitrage.
 
 ---
 
-## 5. Why the wall exists by design
+## 7. Why the wall exists by design
 
 The pricing gap isn't a bug providers overlooked — it's the business model:
 
@@ -132,25 +184,62 @@ circumventing a deliberate design decision, which is exactly what the ToS prohib
 
 ---
 
-## 6. What credz.ai does instead
+## 8. How legitimate programmatic bridges are built
 
-The compliant version of the same insight: **arbitrage idle *enterprise* capacity, not
-consumer subscriptions.**
+When software platforms legitimately bridge user compute, subscriptions, or accounts into
+developer tools, they use one of three standard engineering patterns. credz.ai implements
+all three — they are its three supply sources.
 
-| Supply source | Why it's legal | How credz.ai connects it |
-|---|---|---|
-| **Enterprise PTU / provisioned throughput** with idle headroom | The owner is authorized to resell their own provisioned capacity | Pull-only sidecar inside the owner's VPC (`packages/node/src/engines/ptu.ts`, `packages/router/src/ptu.ts`) |
-| **Enterprise cloud credits** (Bedrock / Azure OpenAI / Vertex) | Tenant sub-key scoped to `chat.completions`, resale permitted by the tenant's agreement | Cloud engine with tenant-scoped credentials |
-| **Open-weight models on owned GPUs** | No provider ToS involved at all | Local engine (`llama-3.3-70b`, `qwen-2.5-coder`, `deepseek-r1`) |
+### Pattern 1: Bring-Your-Own-Key (BYOK) with user-scoped management
+
+Rather than touching consumer subscriptions, platforms that aggregate or route developer
+traffic use explicit API keys provisioned by the user:
+
+- The user generates a restricted-permission API key on the provider's developer console.
+- The application routes requests natively to official provider endpoints.
+- **Result:** zero ToS conflict, full access to 128k–200k context windows, native
+  tool/function calling, and no risk of account termination.
+
+**In credz.ai:** the cloud engine — tenant-scoped sub-keys for Bedrock / Azure OpenAI /
+Vertex, routed natively to official endpoints.
+
+### Pattern 2: Enterprise SSO with multi-tenant workspaces
+
+For organizations with flat-rate or reserved capacity (Azure OpenAI Provisioned Throughput,
+AWS Bedrock allocations):
+
+- The platform integrates via standard enterprise identity protocols (SAML 2.0 / OIDC).
+- Access is managed via fine-grained Role-Based Access Control (RBAC) and Service
+  Principals created within the enterprise's own cloud tenant.
+- **Result:** guaranteed SLAs, full API compatibility, and compliance with data governance
+  standards (SOC 2, HIPAA).
+
+**In credz.ai:** the PTU engine — enterprise provisioned throughput with idle headroom,
+connected through the pull-only sidecar inside the owner's VPC
+(`packages/node/src/engines/ptu.ts`, `packages/router/src/ptu.ts`).
+
+### Pattern 3: Open-weights native protocol translation
+
+If the goal is high-throughput, low-cost API access via distributed or shared compute:
+
+- The network standardizes on open-weight foundation models (Llama 3.3, DeepSeek, Qwen)
+  hosted on provider-owned or decentralized GPU infrastructure (vLLM, SGLang, Ollama).
+- The routing layer implements the OpenAI-compatible specification natively over HTTP/gRPC.
+- **Result:** complete control over the inference stack, zero dependency on third-party web
+  endpoints, and mathematically verifiable output generation (logit checks or TEE execution
+  receipts).
+
+**In credz.ai:** the local engine — open-weight models on owned GPUs, with TOPLOC
+logit-distribution verification and TEE execution receipts.
 
 The economics still work — idle PTU headroom and cloud credits are priced for peak, not
-average, utilization, so the gap between "capacity the owner already paid for" and "retail API
-price" is real and resellable. See [`docs/MATH.md`](MATH.md) for the unit economics and
+average, utilization, so the gap between "capacity the owner already paid for" and "retail
+API price" is real and resellable. See [`docs/MATH.md`](MATH.md) for the unit economics and
 [`docs/LITPAPER.md`](LITPAPER.md) §11 for the compliance posture.
 
 ---
 
-## 7. The takeaway
+## 9. The takeaway
 
 Documenting why the obvious idea doesn't work is not a weakness — it's the credible
 engineering story:
@@ -159,7 +248,8 @@ engineering story:
   because consumer subscriptions are acquisition subsidies and API pricing is enterprise
   economics — not because of a mispricing bug.)
 - *"This person can build real distributed systems."* (The compliant architecture routes
-  enterprise capacity through attested nodes, a cascade router, and on-chain settlement.)
+  enterprise capacity through attested nodes, a cascade router, and on-chain settlement —
+  using the three legitimate bridge patterns above: BYOK, enterprise SSO, open-weights.)
 - *"This person is honest about tradeoffs."* (The ToS, rate-limit, ban, and fragility walls
   are documented here, not hidden.)
 
