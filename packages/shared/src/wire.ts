@@ -28,11 +28,12 @@ export const ExecutionModeSchema = z.enum([
   'CLOUD_CREDITS', // enterprise cloud credit sub-key (Engine C)
   'LOCAL_WEBGPU', // local open-weight model (Engine D)
   'PTU_SIDECAR', // enterprise in-VPC PTU connector (pull-only, OpenAI-native passthrough)
+  'BYOK', // bring-your-own-key OpenAI-compatible endpoint (Engine F)
   'MOCK', // development/demo engine inside the node (no external calls)
 ]);
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 
-export const EngineKindSchema = z.enum(['openai_web', 'anthropic_web', 'copilot', 'cloud', 'local', 'ptu', 'mock']);
+export const EngineKindSchema = z.enum(['openai_web', 'anthropic_web', 'copilot', 'cloud', 'local', 'ptu', 'byok', 'mock']);
 export type EngineKind = z.infer<typeof EngineKindSchema>;
 
 export const HelloFrameSchema = z.object({

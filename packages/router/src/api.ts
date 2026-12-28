@@ -83,8 +83,20 @@ export interface ApiServerOptions {
    * admin routes stay open (dev/test convenience) but log a warning on boot.
    */
   adminToken?: string;
+  /**
+   * Fail closed: when true (or `CREDZ_REQUIRE_ADMIN_TOKEN=1`), the server
+   * refuses to start unless an admin token is configured. Production
+   * deployments should set this so admin routes can never boot open.
+   */
+  requireAdminToken?: boolean;
   /** Optional per-IP token bucket for mutating routes (disabled by default). */
   rateLimit?: { capacity: number; refillPerSecond: number };
+  /**
+   * TLS for the API server itself (key/cert PEM strings or buffers). When
+   * set, `listen()` serves HTTPS. The gateway has its own `tls` option;
+   * in production terminate TLS here or behind a reverse proxy.
+   */
+  tls?: { key: string | Buffer; cert: string | Buffer };
 }
 
 export interface ApiServer {
@@ -103,7 +115,11 @@ function sendError(reply: FastifyReply, status: number, message: string, type = 
 
 export function createApiServer(opts: ApiServerOptions): ApiServer {
   const { core, logger } = opts;
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 64 * 1024 * 1024,
+    ...(opts.tls ? { https: { key: opts.tls.key, cert: opts.tls.cert } } : {}),
+  });
   const batch = new BatchEngine(core.store, core, { concurrency: core.config.batchConcurrency, logger });
   batch.recoverOrphans();
 
@@ -111,6 +127,10 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   void app.register(multipart, { limits: { fileSize: 64 * 1024 * 1024, files: 1 } });
 
   const adminToken = (opts.adminToken ?? process.env.CREDZ_ADMIN_TOKEN ?? '').trim();
+  const requireAdminToken = opts.requireAdminToken ?? process.env.CREDZ_REQUIRE_ADMIN_TOKEN === '1';
+  if (!adminToken && requireAdminToken) {
+    throw new Error('refusing to start: CREDZ_REQUIRE_ADMIN_TOKEN=1 but no admin token configured (set CREDZ_ADMIN_TOKEN or adminToken)');
+  }
   if (!adminToken) logger.warn('admin routes are unauthenticated — set CREDZ_ADMIN_TOKEN or adminToken in production');
 
   // Baseline security headers on every response (dependency-free helmet equivalent).
@@ -208,6 +228,53 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
   app.get('/dashboard', async (_req, reply) => reply.type('text/html; charset=utf-8').send(dashboardHtml));
 
   app.get('/v1/health', async () => ({ ok: true, service: 'credz-router', version: '2.3.0', time: Date.now() }));
+
+  // Prometheus-style operational metrics (monitoring / alerting). Plain text,
+  // no auth — scrape from inside the deployment network like /v1/health.
+  app.get('/v1/metrics', async (_req, reply) => {
+    const count = (sql: string) => core.store.get<{ n: number }>(sql)?.n ?? 0;
+    const lines: string[] = [
+      '# HELP credz_router_up Router API is up',
+      '# TYPE credz_router_up gauge',
+      'credz_router_up 1',
+      '# HELP credz_tasks_total Tasks by status',
+      '# TYPE credz_tasks_total gauge',
+    ];
+    for (const row of core.store.all<{ status: string; n: number }>('SELECT status, COUNT(*) AS n FROM tasks GROUP BY status')) {
+      lines.push(`credz_tasks_total{status="${row.status}"} ${row.n}`);
+    }
+    lines.push(
+      '# HELP credz_sessions_active Active supply sessions',
+      '# TYPE credz_sessions_active gauge',
+      `credz_sessions_active ${count("SELECT COUNT(*) AS n FROM sessions WHERE status = 'ACTIVE'")}`,
+      '# HELP credz_sessions_total Total registered sessions',
+      '# TYPE credz_sessions_total gauge',
+      `credz_sessions_total ${count('SELECT COUNT(*) AS n FROM sessions')}`,
+      '# HELP credz_nodes_connected Connected staker nodes',
+      '# TYPE credz_nodes_connected gauge',
+      `credz_nodes_connected ${core.gateway.listNodes().length}`,
+      '# HELP credz_buyers_total Registered buyers',
+      '# TYPE credz_buyers_total gauge',
+      `credz_buyers_total ${count('SELECT COUNT(*) AS n FROM buyers')}`,
+      '# HELP credz_deposits_micro_usdc Total buyer deposits (micro-USDC)',
+      '# TYPE credz_deposits_micro_usdc gauge',
+      `credz_deposits_micro_usdc ${count('SELECT COALESCE(SUM(deposit_micro), 0) AS n FROM buyers')}`,
+      '# HELP credz_settlements_total Epoch settlements submitted',
+      '# TYPE credz_settlements_total gauge',
+      `credz_settlements_total ${count('SELECT COUNT(*) AS n FROM settlements')}`,
+      '# HELP credz_tokens_total Tokens served (input + output)',
+      '# TYPE credz_tokens_total gauge',
+      `credz_tokens_total ${count('SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS n FROM tasks')}`,
+      '# HELP credz_canaries_failed Failed canary audits',
+      '# TYPE credz_canaries_failed gauge',
+      `credz_canaries_failed ${count("SELECT COUNT(*) AS n FROM canaries WHERE passed = 0")}`,
+      '# HELP credz_toploc_audits_failed Failed TOPLOC audits',
+      '# TYPE credz_toploc_audits_failed gauge',
+      `credz_toploc_audits_failed ${count("SELECT COUNT(*) AS n FROM toploc_audits WHERE passed = 0")}`,
+    );
+    reply.header('content-type', 'text/plain; version=0.0.4; charset=utf-8');
+    return lines.join('\n') + '\n';
+  });
 
   app.get('/v1/stats', async () => core.stats());
 
@@ -369,8 +436,8 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       zk_proof?: unknown;
       session_id?: string;
     };
-    if (!body.provider || !['openai', 'anthropic', 'copilot', 'cloud', 'local', 'ptu', 'mock'].includes(body.provider)) {
-      return sendError(reply, 400, 'provider must be one of openai, anthropic, copilot, cloud, local, ptu, mock');
+    if (!body.provider || !['openai', 'anthropic', 'copilot', 'cloud', 'local', 'ptu', 'byok', 'mock'].includes(body.provider)) {
+      return sendError(reply, 400, 'provider must be one of openai, anthropic, copilot, cloud, local, ptu, byok, mock');
     }
     if (!body.minter_wallet || !/^0x[0-9a-fA-F]{40}$/.test(body.minter_wallet)) return sendError(reply, 400, 'minter_wallet (0x address) required');
     if (!body.credentials || typeof body.credentials !== 'object') return sendError(reply, 400, 'credentials object required');
@@ -1360,7 +1427,7 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
           .then(() => {
             const addr = app.server.address();
             const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-            resolve({ port: actualPort, url: `http://${host}:${actualPort}` });
+            resolve({ port: actualPort, url: `${opts.tls ? 'https' : 'http'}://${host}:${actualPort}` });
           })
           .catch(reject);
       });

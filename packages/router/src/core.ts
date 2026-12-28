@@ -66,7 +66,7 @@ import { toplocSlashReceiptHash } from './chain.js';
 import { createToplocOracle } from './oracle.js';
 
 export interface RegisterSessionInput {
-  provider: 'openai' | 'anthropic' | 'copilot' | 'cloud' | 'local' | 'ptu' | 'mock';
+  provider: 'openai' | 'anthropic' | 'copilot' | 'cloud' | 'local' | 'ptu' | 'byok' | 'mock';
   minterWallet: Address;
   credentials: SessionCredentials;
   nullifier?: string;
@@ -137,8 +137,21 @@ export class RouterCore {
     this.logger = config.logger ?? (console as unknown as Logger);
     const store = new Store({ path: config.storePath ?? ':memory:' });
     this.store = store;
-    const { vault } = SessionVault.loadOrCreate(store);
-    this.vault = vault;
+    // Vault key resolution (production hardening): an explicitly supplied
+    // key pair (KMS/HSM injection via RouterConfig.vaultKey or the
+    // CREDZ_VAULT_* env vars) wins; otherwise fall back to the dev default
+    // of generating and persisting a key in the store kv.
+    const envVaultPub = (process.env.CREDZ_VAULT_PUBLIC_KEY ?? '').trim();
+    const envVaultPriv = (process.env.CREDZ_VAULT_PRIVATE_KEY ?? '').trim();
+    if (config.vaultKey) {
+      this.vault = SessionVault.fromKeyPair(config.vaultKey, store);
+    } else if (envVaultPub && envVaultPriv) {
+      this.vault = SessionVault.fromKeyPair({ publicKey: envVaultPub, privateKey: envVaultPriv }, store);
+    } else if (envVaultPub || envVaultPriv) {
+      throw new Error('vault: both CREDZ_VAULT_PUBLIC_KEY and CREDZ_VAULT_PRIVATE_KEY must be set together');
+    } else {
+      this.vault = SessionVault.loadOrCreate(store).vault;
+    }
     this.endpoints = config.endpoints;
     this.chain = config.chain;
     this.notaryConfig = config.notary ?? { requireZk: false };

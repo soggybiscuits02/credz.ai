@@ -10,8 +10,10 @@
  *
  * COMPLIANCE: the extension ONLY attaches capacity the seller is authorized to
  * resell — enterprise PTU headroom, enterprise cloud credits (a tenant sub-key
- * scoped to chat.completions), or a local open-weight endpoint (vLLM / Ollama /
- * llama.cpp) on hardware the seller owns. There is NO consumer-subscription
+ * scoped to chat.completions), a bring-your-own-key OpenAI-compatible endpoint
+ * (the seller's own API key, provisioned on the provider's developer console),
+ * or a local open-weight endpoint (vLLM / Ollama / llama.cpp) on hardware the
+ * seller owns. There is NO consumer-subscription
  * DOM scraping, NO session-cookie reuse, NO anti-bot evasion, and the
  * extension never touches chatgpt.com / claude.ai / any consumer web UI.
  *
@@ -19,7 +21,7 @@
  * document, or Node (for tests).
  */
 
-/** @typedef {'ptu' | 'cloud' | 'local'} CapacityKind */
+/** @typedef {'ptu' | 'cloud' | 'local' | 'byok'} CapacityKind */
 
 /**
  * @typedef {Object} ConnectorConfig
@@ -28,7 +30,7 @@
  * @property {CapacityKind} kind         Which authorized capacity this attaches
  * @property {string[]} models           Model ids this node can serve
  * @property {string} upstreamBaseUrl    OpenAI-compatible upstream base URL
- * @property {string} [upstreamApiKey]   Tenant scoped key for cloud/PTU (kept in chrome.storage.local)
+ * @property {string} [upstreamApiKey]   Tenant scoped key for cloud/PTU/BYOK (kept in chrome.storage.local)
  * @property {string} [upstreamDeployment]
  * @property {() => number | Promise<number>} [utilization]
  * @property {number} [maxConcurrent]    Default 4

@@ -431,6 +431,10 @@ Legacy consumer engines remain in the tree only for reference/tests and are
 refused by `registerSession` unless `allowLegacyConsumerEngines` is explicitly
 set.
 
+Why the consumer-subscription path is not merely non-compliant but
+architecturally impossible — the OAuth token → API credits wall — is
+written up in [`docs/WHY_V1_DOESNT_WORK.md`](WHY_V1_DOESNT_WORK.md).
+
 ---
 
 ## 12. Repository map

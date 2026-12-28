@@ -263,7 +263,7 @@ export interface SlotRow {
 }
 
 /** Maps a session provider to the node execution mode + node engine kind. */
-export const PROVIDER_ENGINE: Record<string, { mode: 'SESSION_PROXY' | 'COPILOT' | 'CLOUD_CREDITS' | 'LOCAL_WEBGPU' | 'PTU_SIDECAR' | 'MOCK'; engine: string }> = {
+export const PROVIDER_ENGINE: Record<string, { mode: 'SESSION_PROXY' | 'COPILOT' | 'CLOUD_CREDITS' | 'LOCAL_WEBGPU' | 'PTU_SIDECAR' | 'BYOK' | 'MOCK'; engine: string }> = {
   openai: { mode: 'SESSION_PROXY', engine: 'openai_web' },
   anthropic: { mode: 'SESSION_PROXY', engine: 'anthropic_web' },
   copilot: { mode: 'COPILOT', engine: 'copilot' },
@@ -271,4 +271,5 @@ export const PROVIDER_ENGINE: Record<string, { mode: 'SESSION_PROXY' | 'COPILOT'
   mock: { mode: 'MOCK', engine: 'mock' },
   local: { mode: 'LOCAL_WEBGPU', engine: 'local' },
   ptu: { mode: 'PTU_SIDECAR', engine: 'ptu' },
+  byok: { mode: 'BYOK', engine: 'byok' },
 };

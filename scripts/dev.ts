@@ -32,6 +32,12 @@
  *   CREDZ_ENCLAVE_REGISTRY existing EnclaveRegistry address
  *   CREDZ_CHALLENGE_WINDOW settlement challenge window seconds (default 60)
  *   CREDZ_LOG_LEVEL     debug | info | warn | error (default info)
+ *   CREDZ_ADMIN_TOKEN   admin bearer token for /v1/admin/* (unset = open + warning)
+ *   CREDZ_REQUIRE_ADMIN_TOKEN=1  fail closed: refuse to boot without an admin token
+ *   CREDZ_TLS_KEY / CREDZ_TLS_CERT  PEM file paths to serve the API over HTTPS
+ *   CREDZ_REQUIRE_SIGNED_DEPOSITS=1  require EIP-712 DepositAuth on POST /v1/deposit
+ *   CREDZ_VAULT_PUBLIC_KEY / CREDZ_VAULT_PRIVATE_KEY  inject the vault key pair
+ *                       (KMS/HSM-loaded by the operator) instead of persisting in kv
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -254,6 +260,10 @@ async function main() {
     },
     logger,
     autoSettle: true,
+    requireSignedDeposits: process.env.CREDZ_REQUIRE_SIGNED_DEPOSITS === '1',
+    ...(process.env.CREDZ_VAULT_PUBLIC_KEY && process.env.CREDZ_VAULT_PRIVATE_KEY
+      ? { vaultKey: { publicKey: process.env.CREDZ_VAULT_PUBLIC_KEY, privateKey: process.env.CREDZ_VAULT_PRIVATE_KEY } }
+      : {}),
   });
   const gw = await core.startGateway(GATEWAY_PORT, HOST);
   logger.info(`gateway        ws://${HOST}:${gw.port} (tunnel mux)`);
@@ -262,7 +272,16 @@ async function main() {
   // playground can send chat completions without a wallet. Set
   // CREDZ_DEV_FAUCET=0 to disable.
   if (process.env.CREDZ_DEV_FAUCET === undefined) process.env.CREDZ_DEV_FAUCET = '1';
-  const api = createApiServer({ core, logger });
+  const tlsKeyPath = process.env.CREDZ_TLS_KEY;
+  const tlsCertPath = process.env.CREDZ_TLS_CERT;
+  const api = createApiServer({
+    core,
+    logger,
+    requireAdminToken: process.env.CREDZ_REQUIRE_ADMIN_TOKEN === '1',
+    ...(tlsKeyPath && tlsCertPath
+      ? { tls: { key: readFileSync(tlsKeyPath), cert: readFileSync(tlsCertPath) } }
+      : {}),
+  });
   const apiSrv = await api.listen(PORT, HOST);
   logger.info(`router api     ${apiSrv.url}  (OpenAI-compatible base: ${apiSrv.url}/v1)`);
 

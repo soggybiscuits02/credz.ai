@@ -7,7 +7,7 @@
  * router config when they change.
  */
 
-export type ModelEngineKind = 'openai_web' | 'anthropic_web' | 'copilot' | 'cloud' | 'local';
+export type ModelEngineKind = 'openai_web' | 'anthropic_web' | 'copilot' | 'cloud' | 'local' | 'byok';
 
 export interface ModelSpec {
   /** Canonical model id exposed to buyers. */
