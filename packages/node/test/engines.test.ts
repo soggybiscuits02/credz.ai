@@ -200,3 +200,97 @@ test('ptu engine: reports missing PTU credentials loudly instead of faking', asy
     (e: unknown) => e instanceof EngineError && e.code === 'missing_credentials',
   );
 });
+
+test('byok engine: posts to {baseUrl}/chat/completions with the BYOK key and streams', async () => {
+  const { makeByokEngine } = await import('../src/engines/index.js');
+  const seen: { url: string; auth: string | null; body: Record<string, unknown> } = { url: '', auth: null, body: {} };
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    seen.url = String(url);
+    seen.auth = new Headers(init.headers).get('authorization');
+    seen.body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const sse = [
+      'data: {"model":"gpt-4o","choices":[{"delta":{"content":"Hello "}}]}',
+      'data: {"choices":[{"delta":{"content":"BYOK"}}]}',
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}',
+      'data: [DONE]',
+    ].join('\n\n') + '\n\n';
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  const engine = makeByokEngine({ endpoints: { openai: base, anthropic: base, copilot: base, cloud: base }, fetchImpl });
+  const chunks: string[] = [];
+  let usage = { inputTokens: 0, outputTokens: 0 };
+  const outcome = await engine.execute(
+    task({
+      executionMode: 'BYOK',
+      targetModel: 'gpt-4o',
+      credentials: { apiKey: 'sk-byok-test', baseUrl: 'https://api.example.com/v1' },
+      compiled: { messages: [{ role: 'user', content: 'hi' }], wrapper: 'OPENAI_NATIVE', stream: true },
+    }),
+    { onChunk: (t) => chunks.push(t), onUsage: (u) => { usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens }; }, onMeta: () => {} },
+    new AbortController().signal,
+  );
+  assert.equal(seen.url, 'https://api.example.com/v1/chat/completions');
+  assert.equal(seen.auth, 'Bearer sk-byok-test');
+  assert.equal(seen.body.model, 'gpt-4o');
+  assert.equal(chunks.join(''), 'Hello BYOK');
+  assert.deepEqual(usage, { inputTokens: 7, outputTokens: 3 });
+  assert.equal(outcome.finishReason, 'stop');
+});
+
+test('byok engine: honors deployment override, pathPrefix, extraHeaders and extraBody', async () => {
+  const { makeByokEngine } = await import('../src/engines/index.js');
+  const seen: { url: string; headers: Headers; body: Record<string, unknown> } = { url: '', headers: new Headers(), body: {} };
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    seen.url = String(url);
+    seen.headers = new Headers(init.headers);
+    seen.body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }) as typeof fetch;
+  const engine = makeByokEngine({ endpoints: { openai: base, anthropic: base, copilot: base, cloud: base }, fetchImpl });
+  await engine.execute(
+    task({
+      executionMode: 'BYOK',
+      targetModel: 'gpt-4o',
+      credentials: {
+        apiKey: 'sk-byok-test',
+        baseUrl: 'https://azure.example.com/openai',
+        deployment: 'my-deployment',
+        pathPrefix: '/deployments/my-deployment',
+        extraHeaders: { 'api-key': 'sk-byok-test' },
+        extraBody: { reasoning_effort: 'low' },
+      },
+      compiled: { messages: [{ role: 'user', content: 'hi' }], wrapper: 'OPENAI_NATIVE', stream: true },
+    }),
+    { onChunk: () => {}, onUsage: () => {}, onMeta: () => {} },
+    new AbortController().signal,
+  );
+  assert.equal(seen.url, 'https://azure.example.com/openai/deployments/my-deployment/chat/completions');
+  assert.equal(seen.body.model, 'my-deployment');
+  assert.equal(seen.headers.get('api-key'), 'sk-byok-test');
+  assert.equal(seen.body.reasoning_effort, 'low');
+});
+
+test('byok engine: reports missing key and missing base URL loudly instead of faking', async () => {
+  const { makeByokEngine } = await import('../src/engines/index.js');
+  const engine = makeByokEngine({ endpoints: { openai: base, anthropic: base, copilot: base, cloud: base } });
+  const events = { onChunk: () => {}, onUsage: () => {}, onMeta: () => {} };
+  await assert.rejects(
+    () =>
+      engine.execute(
+        task({ executionMode: 'BYOK', targetModel: 'gpt-4o', credentials: { baseUrl: 'https://api.example.com/v1' }, compiled: { messages: [{ role: 'user', content: 'x' }], wrapper: 'RAW', stream: true } }),
+        events,
+        new AbortController().signal,
+      ),
+    (e: unknown) => e instanceof EngineError && e.code === 'missing_credentials',
+  );
+  await assert.rejects(
+    () =>
+      engine.execute(
+        task({ executionMode: 'BYOK', targetModel: 'gpt-4o', credentials: { apiKey: 'sk-byok-test' }, compiled: { messages: [{ role: 'user', content: 'x' }], wrapper: 'RAW', stream: true } }),
+        events,
+        new AbortController().signal,
+      ),
+    (e: unknown) => e instanceof EngineError && e.code === 'missing_base_url',
+  );
+});

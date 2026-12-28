@@ -27,6 +27,20 @@ export class SessionVault {
     private readonly store?: Store,
   ) {}
 
+  /**
+   * Build a vault from an externally supplied key pair. This is the
+   * KMS/HSM injection point: the operator loads the X25519 key pair from
+   * their key manager and passes it in via `RouterConfig.vaultKey` (or
+   * `CREDZ_VAULT_PUBLIC_KEY` / `CREDZ_VAULT_PRIVATE_KEY`); the private key
+   * never needs to touch the store's kv table.
+   */
+  static fromKeyPair(keyPair: { publicKey: string; privateKey: string }, store?: Store): SessionVault {
+    if (!keyPair.publicKey || !keyPair.privateKey) {
+      throw new Error('vault: key pair requires both publicKey and privateKey');
+    }
+    return new SessionVault(keyPair, store);
+  }
+
   /** Load the vault key pair from kv storage or generate and persist one. */
   static loadOrCreate(store: Store): { vault: SessionVault; generated: boolean } {
     const pub = store.getKv('vault.publicKey');

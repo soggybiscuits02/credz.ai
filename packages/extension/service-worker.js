@@ -47,7 +47,7 @@ function validateConfig(cfg) {
     errors.push('upstreamBaseUrl must be a valid URL');
   }
   if (!cfg.nodeId || typeof cfg.nodeId !== 'string') errors.push('nodeId is required');
-  if (!['ptu', 'cloud', 'local'].includes(cfg.kind)) errors.push('kind must be ptu|cloud|local');
+  if (!['ptu', 'cloud', 'local', 'byok'].includes(cfg.kind)) errors.push('kind must be ptu|cloud|local|byok');
   if (!Array.isArray(cfg.models) || cfg.models.length === 0) errors.push('models must be a non-empty array');
   return { ok: errors.length === 0, errors };
 }

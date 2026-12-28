@@ -35,6 +35,7 @@ import {
   makeLocalEngine,
   makeMockEngine,
   makePtuEngine,
+  makeByokEngine,
   makeOpenAiWebEngine,
   type Engine,
   type EngineContext,
@@ -61,7 +62,7 @@ export interface NodeConfig {
   gatewayCa?: string;
   gatewayRejectUnauthorized?: boolean;
   /** Engines enabled on this node. */
-  engines: Array<'openai_web' | 'anthropic_web' | 'copilot' | 'cloud' | 'local' | 'ptu' | 'mock'>;
+  engines: Array<'openai_web' | 'anthropic_web' | 'copilot' | 'cloud' | 'local' | 'ptu' | 'byok' | 'mock'>;
   /** Canonical TOPLOC execution profiles this node can serve (weight+quant+engine+arch). */
   profiles?: string[];
   /** Whether this node can return token logprobs (TOPLOC / cascade confidence). */
@@ -78,6 +79,8 @@ export interface NodeConfig {
   localBaseUrl?: string;
   /** Optional PTU endpoint base url for tunnel-dispatched PTU tasks (Engine E). */
   ptuBaseUrl?: string;
+  /** Optional default base url for BYOK tasks (Engine F); per-session credentials override. */
+  byokBaseUrl?: string;
   /** Simulated residential metadata. */
   region?: string;
   asnType?: 'residential' | 'datacenter' | 'unknown';
@@ -165,6 +168,7 @@ export class StakerNode {
     if (enabled.has('cloud')) this.engines.set('CLOUD_CREDITS', makeCloudCreditsEngine(ctx));
     if (enabled.has('local')) this.engines.set('LOCAL_WEBGPU', makeLocalEngine(ctx, { localBaseUrl: config.localBaseUrl }));
     if (enabled.has('ptu')) this.engines.set('PTU_SIDECAR', makePtuEngine(ctx, config.ptuBaseUrl ? { baseUrl: config.ptuBaseUrl } : {}));
+    if (enabled.has('byok')) this.engines.set('BYOK', makeByokEngine(ctx, config.byokBaseUrl ? { baseUrl: config.byokBaseUrl } : {}));
     // MOCK is always available as a fallback engine for dev/demo.
   }
 
